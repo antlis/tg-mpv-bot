@@ -80,8 +80,8 @@ def test_categories_keyboard_uses_indices():
     pls = sorted(pls, key=lambda p: p.name.lower())
     kb = categories_keyboard(pls)
     datas = [b.callback_data for row in kb.inline_keyboard for b in row]
-    # one button per category, callback c:<ci>, plus the trailing search button
-    assert set(datas) == {"c:0", "c:1", "lsearch"}
+    # one button per category, callback c:<ci>, plus Radio and trailing search button
+    assert set(datas) == {"c:0", "c:1", "rdmenu", "lsearch"}
     assert datas[-1] == "lsearch"
     texts = [b.text for row in kb.inline_keyboard for b in row]
     assert any("cartoons (3)" in t for t in texts)
