@@ -9,6 +9,8 @@ Notable changes to **tg-mpv-bot**. Format based on
   (GTA 1 → GTA 6) with station artwork. `/radio` now opens a **GTA** / **All radios** menu; the flat
   list mixes the configured presets with every GTA station, and `/radio <search>` still searches
   radio-browser.info.
+- **🔍 Search button in `/library`.** Tap it, reply with a title (optionally prefixed with a category,
+  like `tutorials docker`) and get every match as a play button — the same search as `/search`.
 
 ## [1.15.0] — 2026-10-07
 ### Added
