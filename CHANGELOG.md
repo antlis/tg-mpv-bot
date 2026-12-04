@@ -3,6 +3,13 @@
 Notable changes to **tg-mpv-bot**. Format based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+### Added
+- **GTA radio.** 165 in-game stations from [gtamusic.fun](https://gtamusic.fun), grouped per game
+  (GTA 1 → GTA 6) with station artwork. `/radio` now opens a **GTA** / **All radios** menu; the flat
+  list mixes the configured presets with every GTA station, and `/radio <search>` still searches
+  radio-browser.info.
+
 ## [1.15.0] — 2026-10-07
 ### Added
 - **Add to a running queue.** `POST /queue` with `{"urls": [...]}` appends links to the end of the
