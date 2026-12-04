@@ -171,11 +171,14 @@ async def main() -> None:
     else:
         logger.warning("ALLOWED_USERS is empty — open to everyone")
 
-    # Register command menu
-    await bot.set_my_commands(
-        _build_menu(),
-        scope=BotCommandScopeDefault(),
-    )
+    # Register command menu (best-effort: local Bot API server can hang on this)
+    try:
+        await asyncio.wait_for(
+            bot.set_my_commands(_build_menu(), scope=BotCommandScopeDefault()),
+            timeout=15,
+        )
+    except Exception as exc:
+        logger.warning("set_my_commands failed (skipping): %s", exc)
 
     if settings.scan_interval_min > 0:
         asyncio.create_task(_scan_loop(settings))
