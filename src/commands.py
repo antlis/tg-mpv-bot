@@ -436,7 +436,7 @@ async def cb_radio_search(query: CallbackQuery) -> None:
     await _reply_playing(query.message, f"📻 Tuned to {s['name']}")
 
 
-@router.callback_query(F.data == "rmenu")
+@router.callback_query(F.data.in_(("rdmenu", "rmenu")))
 async def cb_radio_menu(query: CallbackQuery) -> None:
     try:
         await query.message.edit_text(
@@ -1245,13 +1245,12 @@ def _continue_label() -> str | None:
 @router.message(Command("library", "browse"))
 async def cmd_list(message: Message) -> None:
     pls = await asyncio.to_thread(_all_playlists, refresh=True)
-    if not pls:
-        await message.reply("❌ No playlists found.")
-        return
-    await message.reply(
-        f"📋 {len(pls)} playlists — pick a category:",
-        reply_markup=categories_keyboard(pls, _continue_label()),
+    text = (
+        f"📋 {len(pls)} playlists — pick a category:"
+        if pls
+        else "📋 Library — pick a category (or Radio):"
     )
+    await message.reply(text, reply_markup=categories_keyboard(pls, _continue_label()))
 
 
 @router.callback_query(F.data == "noop")
@@ -1262,8 +1261,13 @@ async def cb_noop(query: CallbackQuery) -> None:
 @router.callback_query(F.data == "cats")
 async def cb_categories(query: CallbackQuery) -> None:
     pls = await asyncio.to_thread(_all_playlists)
+    text = (
+        f"📋 {len(pls)} playlists — pick a category:"
+        if pls
+        else "📋 Library — pick a category (or Radio):"
+    )
     await query.message.edit_text(
-        f"📋 {len(pls)} playlists — pick a category:",
+        text,
         reply_markup=categories_keyboard(pls, _continue_label()),
     )
     await query.answer()

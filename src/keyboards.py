@@ -425,6 +425,7 @@ def categories_keyboard(
         rows.append(
             [InlineKeyboardButton(text=f"{emoji} {cat} ({count})", callback_data=f"c:{ci}")]
         )
+    rows.append([InlineKeyboardButton(text="📻 Radio", callback_data="rdmenu")])
     rows.append([InlineKeyboardButton(text="🔍 Search", callback_data="lsearch")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
