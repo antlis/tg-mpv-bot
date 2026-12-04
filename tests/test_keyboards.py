@@ -292,6 +292,36 @@ def test_radio_keyboard_paginates_with_global_indices():
     assert "rds:0" in datas and "rds:2" in datas  # nav both ways
 
 
+def test_radio_menu_keyboard():
+    from src.keyboards import radio_menu_keyboard
+    buttons = [b for row in radio_menu_keyboard().inline_keyboard for b in row]
+    assert [b.callback_data for b in buttons] == ["rgta", "rds:0"]
+    assert [b.text for b in buttons] == ["📁 GTA", "📁 All radios"]
+
+
+def test_gta_games_keyboard():
+    from src.keyboards import gta_games_keyboard
+    buttons = [
+        b for row in gta_games_keyboard(["GTA 1 (1997)", "GTA 6 (2026)"]).inline_keyboard for b in row
+    ]
+    assert [b.callback_data for b in buttons] == ["rgame:0", "rgame:1", "rmenu"]
+    assert buttons[0].text == "🎮 GTA 1 (1997)"
+    assert buttons[-1].text == "◀ Back"
+
+
+def test_gta_stations_keyboard_paginates_and_tunes():
+    from src.keyboards import gta_stations_keyboard
+    stations = [(f"St {i}", f"https://x/{i}", "gta1", f"st-{i}") for i in range(PER_PAGE + 2)]
+    buttons = [b for row in gta_stations_keyboard(3, stations).inline_keyboard for b in row]
+    assert f"rtune:3:{PER_PAGE - 1}" in [b.callback_data for b in buttons]
+    assert "rpage:3:1" in [b.callback_data for b in buttons]  # more than one page
+    buttons = [b for row in gta_stations_keyboard(3, stations, 1).inline_keyboard for b in row]
+    datas = [b.callback_data for b in buttons]
+    assert f"rtune:3:{PER_PAGE}" in datas  # second page keeps global indices
+    assert "rpage:3:0" in datas
+    assert "rgta" in datas  # back to games
+
+
 def test_radio_search_keyboard():
     from src.keyboards import radio_search_keyboard
     kb = radio_search_keyboard([

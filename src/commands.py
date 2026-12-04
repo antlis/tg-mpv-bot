@@ -31,11 +31,14 @@ from aiogram.types import CallbackQuery, ForceReply, FSInputFile, InlineKeyboard
 
 from . import download, generate, keyboards, player, playlists, recorder, state
 from .config import get_settings
+from .gta_radio import GTA_STATIONS, all_stations, station_art_url
 from .keyboards import (
     PER_PAGE,
     categories_keyboard,
     chapters_keyboard,
     episodes_keyboard,
+    gta_games_keyboard,
+    gta_stations_keyboard,
     has_subcategories,
     history_keyboard,
     listing_keyboard,
@@ -43,6 +46,7 @@ from .keyboards import (
     page_count,
     playlists_keyboard,
     radio_keyboard,
+    radio_menu_keyboard,
     radio_search_keyboard,
     search_results_keyboard,
     speed_keyboard,
@@ -396,12 +400,12 @@ _radio_search_cache: list[dict] = []
 
 @router.message(Command("radio", "fm"))
 async def cmd_radio(message: Message, command: CommandObject) -> None:
-    """Preset stations as buttons — or search ~50k stations with an argument."""
+    """GTA / All radios menu — or search ~50k stations with an argument."""
     query = (command.args or "").strip()
     if not query:
         await message.reply(
-            "📻 Pick a station (or search: /radio jazz tokyo):",
-            reply_markup=radio_keyboard(get_settings().radio_stations),
+            "📻 Radio — choose a folder (or search: /radio jazz tokyo):",
+            reply_markup=radio_menu_keyboard(),
         )
         return
     note = await message.reply(f"🔎 Searching stations for '{query}'…")
@@ -432,12 +436,96 @@ async def cb_radio_search(query: CallbackQuery) -> None:
     await _reply_playing(query.message, f"📻 Tuned to {s['name']}")
 
 
+@router.callback_query(F.data == "rmenu")
+async def cb_radio_menu(query: CallbackQuery) -> None:
+    try:
+        await query.message.edit_text(
+            "📻 Radio — choose a folder (or search: /radio jazz tokyo):",
+            reply_markup=radio_menu_keyboard(),
+        )
+    except TelegramBadRequest:
+        pass
+    await query.answer()
+
+
+@router.callback_query(F.data == "rgta")
+async def cb_radio_gta(query: CallbackQuery) -> None:
+    try:
+        await query.message.edit_text(
+            "📻 GTA — choose a game:",
+            reply_markup=gta_games_keyboard(list(GTA_STATIONS)),
+        )
+    except TelegramBadRequest:
+        pass
+    await query.answer()
+
+
+@router.callback_query(F.data.startswith("rgame:"))
+async def cb_radio_game(query: CallbackQuery) -> None:
+    game_idx = int(query.data[len("rgame:") :])
+    games = list(GTA_STATIONS)
+    if not (0 <= game_idx < len(games)):
+        await query.answer("Station list changed — run /radio again", show_alert=True)
+        return
+    game = games[game_idx]
+    try:
+        await query.message.edit_text(
+            f"📻 {game} — pick a station:",
+            reply_markup=gta_stations_keyboard(game_idx, GTA_STATIONS[game]),
+        )
+    except TelegramBadRequest:
+        pass
+    await query.answer()
+
+
+@router.callback_query(F.data.startswith("rpage:"))
+async def cb_radio_game_page(query: CallbackQuery) -> None:
+    _, game_s, page_s = query.data.split(":")
+    game_idx, page = int(game_s), int(page_s)
+    games = list(GTA_STATIONS)
+    if not (0 <= game_idx < len(games)):
+        await query.answer("Station list changed — run /radio again", show_alert=True)
+        return
+    game = games[game_idx]
+    try:
+        await query.message.edit_text(
+            f"📻 {game} — pick a station:",
+            reply_markup=gta_stations_keyboard(game_idx, GTA_STATIONS[game], page),
+        )
+    except TelegramBadRequest:
+        pass
+    await query.answer()
+
+
+@router.callback_query(F.data.startswith("rtune:"))
+async def cb_radio_gta_station(query: CallbackQuery) -> None:
+    _, game_s, station_s = query.data.split(":")
+    game_idx, station_idx = int(game_s), int(station_s)
+    games = list(GTA_STATIONS)
+    if not (0 <= game_idx < len(games)):
+        await query.answer("Station list changed — run /radio again", show_alert=True)
+        return
+    stations = GTA_STATIONS[games[game_idx]]
+    if not (0 <= station_idx < len(stations)):
+        await query.answer("Station list changed — run /radio again", show_alert=True)
+        return
+    name, url, game_id, slug = stations[station_idx]
+    _remember_chat(query.message)
+    await asyncio.to_thread(
+        player.play_radio, get_settings(), url, name, station_art_url(game_id, slug)
+    )
+    await query.answer(f"📻 {name[:60]}")
+    await _reply_playing(query.message, f"📻 Tuned to {name}")
+
+
 @router.callback_query(F.data.startswith("rds:"))
 async def cb_radio_page(query: CallbackQuery) -> None:
     page = int(query.data[len("rds:") :])
+    stations = all_stations(get_settings().radio_stations)
     try:
-        await query.message.edit_reply_markup(
-            reply_markup=radio_keyboard(get_settings().radio_stations, page)
+        await query.message.edit_text(
+            "📻 All radios — pick a station:",
+            reply_markup=radio_keyboard(stations, page),
         )
     except TelegramBadRequest:
         pass
@@ -447,13 +535,13 @@ async def cb_radio_page(query: CallbackQuery) -> None:
 @router.callback_query(F.data.startswith("rd:"))
 async def cb_radio(query: CallbackQuery) -> None:
     i = int(query.data[len("rd:") :])
-    stations = get_settings().radio_stations
+    stations = all_stations(get_settings().radio_stations)
     if not (0 <= i < len(stations)):
         await query.answer("Station list changed — run /radio again", show_alert=True)
         return
-    name, url = stations[i]
+    name, url, art_url = stations[i]
     _remember_chat(query.message)
-    await asyncio.to_thread(player.play_radio, get_settings(), url, name)
+    await asyncio.to_thread(player.play_radio, get_settings(), url, name, art_url)
     await query.answer(f"📻 {name[:60]}")
     await _reply_playing(query.message, f"📻 Tuned to {name}")
 

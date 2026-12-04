@@ -242,8 +242,59 @@ def chapters_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def radio_menu_keyboard() -> InlineKeyboardMarkup:
+    """Top-level /radio sources: the GTA games or every station in one list."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="📁 GTA", callback_data="rgta")],
+            [InlineKeyboardButton(text="📁 All radios", callback_data="rds:0")],
+        ]
+    )
+
+
+def gta_games_keyboard(games: list[str]) -> InlineKeyboardMarkup:
+    """One button per GTA game (``rgame:<i>``), plus back to the /radio menu."""
+    rows = [
+        [InlineKeyboardButton(text=f"🎮 {game}", callback_data=f"rgame:{i}")]
+        for i, game in enumerate(games)
+    ]
+    rows.append([InlineKeyboardButton(text="◀ Back", callback_data="rmenu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def gta_stations_keyboard(
+    game_idx: int, stations: list[tuple[str, ...]], page: int = 0
+) -> InlineKeyboardMarkup:
+    """Tune-in buttons for one GTA game (``rtune:<game>:<station>``),
+    paginated (``rpage:<game>:<page>``) since a game has up to 29 stations."""
+    page = clamp_page(page, len(stations))
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"📻 {stations[i][0][:52]}", callback_data=f"rtune:{game_idx}:{i}"
+            )
+        ]
+        for i in page_slice(list(range(len(stations))), page)
+    ]
+    total = page_count(len(stations))
+    if total > 1:
+        rows.append([
+            InlineKeyboardButton(
+                text="◀" if page > 0 else "·",
+                callback_data=f"rpage:{game_idx}:{page - 1}" if page > 0 else "noop",
+            ),
+            InlineKeyboardButton(text=f"{page + 1}/{total}", callback_data="noop"),
+            InlineKeyboardButton(
+                text="▶" if page < total - 1 else "·",
+                callback_data=f"rpage:{game_idx}:{page + 1}" if page < total - 1 else "noop",
+            ),
+        ])
+    rows.append([InlineKeyboardButton(text="◀ Back to games", callback_data="rgta")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def radio_keyboard(
-    stations: list[tuple[str, str]], page: int = 0
+    stations: list[tuple[str, ...]], page: int = 0
 ) -> InlineKeyboardMarkup:
     """Tune-in buttons for the configured stations (``rd:<i>``), paginated
     (``rds:<page>``) — the full SomaFM catalog alone is ~46 entries."""
