@@ -11,6 +11,7 @@ Notable changes to **tg-mpv-bot**. Format based on
   radio-browser.info.
 - **🔍 Search button in `/library`.** Tap it, reply with a title (optionally prefixed with a category,
   like `tutorials docker`) and get every match as a play button — the same search as `/search`.
+- **📻 Radio in `/library`.** Library menu shows a Radio button (opens GTA / All radios) and still opens when no playlists are configured.
 
 ### Fixed
 - **Bot no longer hangs at startup when a local Bot API server stalls on `setMyCommands`.** The command-menu registration is now best-effort with a 15s timeout.
