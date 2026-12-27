@@ -20,6 +20,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 import aiohttp
 
@@ -100,6 +101,18 @@ def playlist_token(path: Path) -> str:
     return hashlib.sha1(str(path).encode()).hexdigest()[:16]
 
 
+def _local_path(entry: str) -> Path | None:
+    """Convert a local path or file:// URI (decode spaces, accept localhost)."""
+    if entry.startswith(("http://", "https://")):
+        return None
+    if entry.startswith("file://"):
+        parsed = urlparse(entry)
+        if parsed.netloc not in ("", "localhost"):
+            return None
+        entry = unquote(parsed.path)
+    return Path(entry)
+
+
 def playlist_kind(playlist_path: Path) -> str | None:
     """Classify a local playlist by its local video entry count."""
     try:
@@ -108,12 +121,9 @@ def playlist_kind(playlist_path: Path) -> str | None:
         return None
     local = []
     for entry in entries:
-        if entry.startswith(("http://", "https://")):
-            continue
-        if entry.startswith("file://"):
-            entry = entry[len("file://"):]
-        if Path(entry).suffix.lower() in VIDEO_SUFFIXES:
-            local.append(entry)
+        path = _local_path(entry)
+        if path is not None and path.suffix.lower() in VIDEO_SUFFIXES:
+            local.append(path)
     if not local:
         return None
     return "movie" if len(local) == 1 else "tv"
@@ -400,26 +410,24 @@ def playlist_for_media(
     playlists: list[Playlist], media_path: str | None
 ) -> Playlist | None:
     """Find the library playlist containing ``media_path`` (mpv's current path)."""
-    if not media_path or media_path.startswith(("http://", "https://")):
+    if not media_path:
         return None
-    if media_path.startswith("file://"):
-        media_path = media_path[len("file://"):]
-    target = Path(media_path)
+    media_file = _local_path(media_path)
+    if media_file is None:
+        return None
     try:
-        target = target.resolve()
+        target = media_file.resolve()
     except OSError:
-        pass
+        target = media_file
     for playlist in playlists:
         try:
             entries = read_entries(playlist.path)
         except OSError:
             continue
         for entry in entries:
-            if entry.startswith(("http://", "https://")):
+            candidate = _local_path(entry)
+            if candidate is None:
                 continue
-            if entry.startswith("file://"):
-                entry = entry[len("file://"):]
-            candidate = Path(entry)
             if not candidate.is_absolute():
                 candidate = playlist.path.parent / candidate
             try:

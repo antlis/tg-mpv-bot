@@ -330,3 +330,10 @@ def test_playlist_for_media_resolves_relative_and_absolute(tmp_path):
     assert metadata.playlist_for_media([rel], f"file://{movie_file}") == rel
     assert metadata.playlist_for_media([rel], "https://example.com/v.mkv") is None
     assert metadata.playlist_for_media([rel], str(tmp_path / "other.mkv")) is None
+
+    spaced = _playlist(tmp_path, "Spaced", ["My Movie.mkv"])
+    spaced_file = spaced.path.parent / "My Movie.mkv"
+    encoded = spaced_file.as_uri()
+    assert metadata.playlist_for_media([spaced], encoded) == spaced
+    assert metadata.playlist_for_media([spaced], encoded.replace("file:///", "file://localhost/")) == spaced
+    assert metadata.playlist_for_media([rel], "file://remote-host/tmp/film.mkv") is None
