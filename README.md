@@ -24,9 +24,7 @@ socket](https://mpv.io/manual/stable/#json-ipc) directly from Python.
 - 🌐 **Remote play API** (opt-in) — `POST /play` with a link, `GET /status` and `POST /ctl` to drive playback, all behind a bearer token: send a link or pause the TV from a script, a phone shortcut or any other app, no Telegram needed
 - 🪝 **Hooks** instead of WM assumptions — `i3-msg`/`swaymsg`/`notify-send`, your call
 
-[▶ Watch the 53-second demo](https://antlis.is-a.dev/tg-mpv-bot/#demo)
-
-[![Telegram playback controls on a phone beside a TV running mpv](docs/tg-mpv-bot.jpg)](https://antlis.is-a.dev/tg-mpv-bot/#demo)
+![Telegram controls mpv on a TV, browsing the local library, playing live TV, radio and YouTube, and capturing a screenshot](docs/tg-mpv-bot.gif)
 
 ## The use case
 
