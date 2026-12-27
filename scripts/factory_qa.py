@@ -154,8 +154,12 @@ def evaluate_qa(pr: dict, review: dict, checks: list[dict], required: list[str],
         gate("Mergeability", "fail", f"{mergeable or 'UNKNOWN'} ({merge_state or 'UNKNOWN'})")
     elif mergeable in (None, "UNKNOWN") or merge_state in (None, "UNKNOWN"):
         gate("Mergeability", "pending", "GitHub is still computing mergeability")
-    elif merge_state in ("BLOCKED",):
+    elif merge_state == "DRAFT":
+        gate("Mergeability", "pending", "PR is still a draft")
+    elif merge_state in ("BLOCKED", "BEHIND", "UNSTABLE"):
         gate("Mergeability", "fail", f"{mergeable or 'UNKNOWN'} ({merge_state})")
+    elif mergeable != "MERGEABLE":
+        gate("Mergeability", "fail", f"{mergeable or 'UNKNOWN'} ({merge_state or 'UNKNOWN'})")
     else:
         gate("Mergeability", "pass", f"{mergeable or 'UNKNOWN'} ({merge_state or 'UNKNOWN'})")
 

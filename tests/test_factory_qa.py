@@ -97,6 +97,13 @@ class EvaluateTests(unittest.TestCase):
             )
             self.assertEqual(report["verdict"], "pending")
 
+    def test_behind_and_unstable_merge_states_fail(self):
+        for merge_state in ("BEHIND", "UNSTABLE", "BLOCKED"):
+            report = qa.evaluate_qa(
+                pr(merge_state=merge_state), REVIEW, CHECKS, REQUIRED, ISSUE, "o/r",
+            )
+            self.assertEqual(report["verdict"], "failed")
+
     def test_required_check_lookup_failure_is_pending(self):
         report = qa.evaluate_qa(
             pr(), REVIEW, CHECKS, REQUIRED, ISSUE, "o/r",
