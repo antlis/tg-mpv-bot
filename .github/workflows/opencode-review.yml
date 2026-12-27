@@ -1,8 +1,8 @@
 name: OpenCode review
 
-# Advisory review comment on PRs using OpenCode Go. Needs the secret OPENCODE_API_KEY; set the
-# repository variable OPENCODE_MODEL to override the model. Without the key, or if OpenCode
-# errors, no comment is posted and the workflow still succeeds, so the review never blocks a PR.
+# Review comment and merge gate on PRs using OpenCode Go. Needs the secret OPENCODE_API_KEY; set the
+# repository variable OPENCODE_MODEL to override the model. The review-gate job fails when the
+# review has findings or no usable verdict, so branch protection can require it and block merges.
 on:
   # pull_request_target runs this workflow from the base branch, so a PR cannot alter the
   # workflow or read the secret through its own diff; only same-repo PRs are reviewed below.
@@ -153,3 +153,58 @@ jobs:
             gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
               --input "$RUNNER_TEMP/review/comment.json" --jq '.html_url'
           fi
+
+  gate:
+    name: review-gate
+    needs: [review, comment]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check review job outcomes
+        env:
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          REVIEW_RESULT: ${{ needs.review.result }}
+          COMMENT_RESULT: ${{ needs.comment.result }}
+        run: |
+          if [ "$PR_DRAFT" = "true" ]; then
+            echo "Draft PR: the review gate will be evaluated when ready for review."
+            exit 0
+          fi
+          if [ "$SAME_REPO" != "true" ]; then
+            echo "::error::Fork PRs are not auto-reviewed, so the review gate cannot pass."
+            exit 1
+          fi
+          if [ "$REVIEW_RESULT" != "success" ] || [ "$COMMENT_RESULT" != "success" ]; then
+            echo "::error::Review workflow did not complete (review=$REVIEW_RESULT, comment=$COMMENT_RESULT)."
+            exit 1
+          fi
+
+      - name: Download review
+        if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: opencode-review
+          path: ${{ runner.temp }}/review
+
+      - name: Require clean review
+        if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          review="$RUNNER_TEMP/review/review.md"
+          if [ ! -s "$review" ]; then
+            echo "::error::OpenCode review produced no usable review for this head."
+            exit 1
+          fi
+          if grep -Eq '^#{2,3}[[:space:]]+(High|Medium|Low)([[:space:]]|$)' "$review"; then
+            echo "::error::OpenCode review reported findings; fix all findings before merging."
+            cat "$review"
+            exit 1
+          fi
+          if ! grep -Eq '^[[:space:]]*No findings\.?[[:space:]]*$' "$review"; then
+            echo "::error::OpenCode review verdict is not recognized as clean."
+            cat "$review"
+            exit 1
+          fi
+          echo "OpenCode review is clean."

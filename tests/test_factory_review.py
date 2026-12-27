@@ -55,6 +55,19 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "findings")
         self.assertIn("## High", result["body"])
 
+    def test_findings_from_failed_review_gate_are_returned(self):
+        body = "<!-- opencode-review -->\n\n[run](https://github.com/o/r/actions/runs/123)\n\n## High\n- bug"
+        failed = [dict(RUN[0], conclusion="failure")]
+        result = review.evaluate_review(pr(), failed, [comment(body)])
+        self.assertEqual(result["verdict"], "findings")
+        self.assertIn("## High", result["body"])
+
+    def test_clean_comment_with_failed_gate_is_error(self):
+        body = "<!-- opencode-review -->\n\n[run](https://github.com/o/r/actions/runs/123)\n\nNo findings."
+        failed = [dict(RUN[0], conclusion="failure")]
+        result = review.evaluate_review(pr(), failed, [comment(body)])
+        self.assertEqual(result["verdict"], "error")
+
     def test_pending_without_run_for_head(self):
         self.assertEqual(review.evaluate_review(pr(), [], [])["verdict"], "pending")
         old_run = [dict(RUN[0], head_sha="b" * 40)]

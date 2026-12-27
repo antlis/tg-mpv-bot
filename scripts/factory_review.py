@@ -78,13 +78,17 @@ def evaluate_review(pr: dict, runs: list[dict], comments: list[dict]) -> dict:
     run_id = latest.get("id")
     if latest.get("status") != "completed":
         return {"verdict": "pending", "head": head, "run": run_id, "body": None}
-    if latest.get("conclusion") != "success":
-        return {"verdict": "error", "head": head, "run": run_id, "body": None}
+    conclusion = latest.get("conclusion")
     comment = latest_sticky(comments)
-    if comment is None or extract_run_id(comment.get("body", "")) != run_id:
-        return {"verdict": "unavailable", "head": head, "run": run_id, "body": None}
-    body = comment.get("body", "")
-    return {"verdict": parse_verdict(body), "head": head, "run": run_id, "body": body}
+    if comment is not None and extract_run_id(comment.get("body", "")) == run_id:
+        body = comment.get("body", "")
+        verdict = parse_verdict(body)
+        if verdict == "clean" and conclusion != "success":
+            return {"verdict": "error", "head": head, "run": run_id, "body": None}
+        return {"verdict": verdict, "head": head, "run": run_id, "body": body}
+    if conclusion != "success":
+        return {"verdict": "error", "head": head, "run": run_id, "body": None}
+    return {"verdict": "unavailable", "head": head, "run": run_id, "body": None}
 
 
 def current_pr_state(repo: str, pr: int) -> dict:

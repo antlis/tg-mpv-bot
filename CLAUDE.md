@@ -212,8 +212,9 @@ the complete loop below; the full playbook is in
    is clean. Only stop for a human when review is unavailable or a finding requires a product
    decision, and surface the exact finding. Draft/unavailable/error/pending timeouts are blockers:
    comment them and stop.
-5. **QA:** once review is clean for the current head and required CI (`test (3.11)`, `test (3.12)`,
-   `test (3.13)`, `nix`) is green, run `python3 scripts/factory_qa.py <PR>`. It posts/updates one
+5. **QA:** once review is clean for the current head, the `review-gate` check is green, and required
+   CI (`test (3.11)`, `test (3.12)`, `test (3.13)`, `nix`) is green, run
+   `python3 scripts/factory_qa.py <PR>`. It posts/updates one
    sticky PR comment (`<!-- factory-qa -->`) with the head-bound review verdict, CI checks,
    mergeability, linked issue acceptance criteria and blockers. Exit `0` passed, `1` failed,
    `2` pending, `3` error; re-running replaces the report for the current head. Set the issue to
@@ -254,10 +255,12 @@ second poller.
 ## Automated review loop
 
 The OpenCode review workflow (`.github/workflows/opencode-review.yml`) posts a sticky PR comment
-(`No findings.` or `## High/Medium/Low`); it is advisory and only runs on non-draft PRs. It needs
-the repository secret `OPENCODE_API_KEY`; set repository variable `OPENCODE_MODEL` to override the
-model. Without the key the workflow skips with a notice. After pushing, wait for the verdict for
-the current head SHA with:
+(`No findings.` or `## High/Medium/Low`) and a `review-gate` check. The gate fails on findings,
+a missing/failed review, drafts/fork PRs without a review, or an unrecognized verdict; require
+`review-gate` in branch protection on the default branch so findings cannot be merged. It only
+reviews non-draft PRs. It needs the repository secret `OPENCODE_API_KEY`; set repository variable
+`OPENCODE_MODEL` to override the model. After pushing, wait for the verdict for the current head
+SHA with:
 
 ```bash
 python3 scripts/factory_review.py <PR> --wait --json

@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import factory_review  # noqa: E402
 
 MARKER = "<!-- factory-qa -->"
-DEFAULT_REQUIRED = ("test (3.11)", "test (3.12)", "test (3.13)", "nix")
+DEFAULT_REQUIRED = ("test (3.11)", "test (3.12)", "test (3.13)", "nix", "review-gate")
 EXIT = {"passed": 0, "failed": 1, "pending": 2}
 
 

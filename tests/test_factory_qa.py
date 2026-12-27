@@ -37,8 +37,9 @@ CHECKS = [
     {"name": "test (3.12)", "state": "SUCCESS", "bucket": "pass", "link": "https://example/run/2", "workflow": "CI"},
     {"name": "test (3.13)", "state": "SUCCESS", "bucket": "pass", "link": "https://example/run/3", "workflow": "CI"},
     {"name": "nix", "state": "SUCCESS", "bucket": "pass", "link": "https://example/run/4", "workflow": "CI"},
+    {"name": "review-gate", "state": "SUCCESS", "bucket": "pass", "link": "https://example/run/5", "workflow": "OpenCode review"},
 ]
-REQUIRED = ["test (3.11)", "test (3.12)", "test (3.13)", "nix"]
+REQUIRED = ["test (3.11)", "test (3.12)", "test (3.13)", "nix", "review-gate"]
 REVIEW = {"verdict": "clean", "head": HEAD, "run": 42, "body": "No findings."}
 
 
