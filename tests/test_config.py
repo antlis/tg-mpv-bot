@@ -50,6 +50,7 @@ def test_get_settings_reads_env(monkeypatch):
     monkeypatch.setenv("PRE_PLAY_HOOK", "i3-msg workspace 7")
     monkeypatch.setenv("POST_PLAY_HOOK", "notify-send hi")
     monkeypatch.setenv("KILL_STRAY_MPV", "0")
+    monkeypatch.setenv("TMDB_API_KEY", "tmdb-key")
     get_settings.cache_clear()
     s = get_settings()
     assert s.bot_token == "tok"
@@ -59,6 +60,7 @@ def test_get_settings_reads_env(monkeypatch):
     assert s.pre_play_hook == "i3-msg workspace 7"
     assert s.post_play_hook == "notify-send hi"
     assert s.kill_stray_mpv is False  # default is True
+    assert s.tmdb_api_key == "tmdb-key"
     get_settings.cache_clear()
 
 

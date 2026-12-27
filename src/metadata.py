@@ -1,0 +1,369 @@
+"""Movie and TV metadata from TMDB with an on-disk cache.
+
+Movies are single-entry local playlists, matched with TMDB's movie search;
+shows/cartoons are multi-entry playlists, matched with TMDB's TV search after
+stripping season markers from the playlist name. Without ``TMDB_API_KEY`` no
+metadata network requests happen and callers keep their existing text UI.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+import aiohttp
+
+from .playlists import VIDEO_SUFFIXES, Playlist, prettify, read_entries
+
+logger = logging.getLogger(__name__)
+
+TMDB_API_BASE = "https://api.themoviedb.org/3"
+TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
+TMDB_TIMEOUT = 5.0
+
+_SEASON_RE = re.compile(
+    r"\b(?:season\s*0*(\d{1,2})|s0*(\d{1,2})(?:e0*\d{1,3})?)\b", re.I
+)
+_YEAR_PAREN_RE = re.compile(r"[\(\[]\s*((?:19|20)\d{2})\s*[\)\]]")
+_YEAR_TAIL_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})\s*$")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_MISSING = object()
+
+
+@dataclass(frozen=True)
+class MediaMeta:
+    kind: str  # "movie" or "tv"
+    title: str
+    year: int | None
+    overview: str
+    poster_url: str
+    season: int | None = None
+
+    @property
+    def heading(self) -> str:
+        return f"{self.title} ({self.year})" if self.year else self.title
+
+
+def normalize_title(text: str) -> str:
+    folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return _NON_ALNUM_RE.sub(" ", folded.lower()).strip()
+
+
+def _match_key(text: str) -> str:
+    key = normalize_title(text)
+    return key[4:] if key.startswith("the ") else key
+
+
+def parse_playlist_name(name: str) -> tuple[str, int | None, int | None]:
+    """Return ``(title, year, season)`` parsed from a playlist filename."""
+    original = prettify(name)
+    text = original
+    season: int | None = None
+    match = _SEASON_RE.search(text)
+    if match:
+        season = int(match.group(1) or match.group(2))
+        text = _SEASON_RE.sub(" ", text)
+
+    text = re.sub(r"\s+", " ", text).strip(" -–—:.,")
+    year: int | None = None
+    max_year = datetime.now().year + 1
+    for regex in (_YEAR_PAREN_RE, _YEAR_TAIL_RE):
+        match = regex.search(text)
+        if not match:
+            continue
+        candidate = int(match.group(1))
+        if 1900 <= candidate <= max_year:
+            year = candidate
+            text = (text[:match.start()] + " " + text[match.end():]).strip(" -–—:.,")
+            text = re.sub(r"\s+", " ", text).strip()
+            break
+    title = text.strip(" -–—:.,") or original
+    return title, year, season
+
+
+def playlist_kind(playlist_path: Path) -> str | None:
+    """Classify a local playlist by its local video entry count."""
+    try:
+        entries = read_entries(playlist_path)
+    except OSError:
+        return None
+    local = []
+    for entry in entries:
+        if entry.startswith(("http://", "https://")):
+            continue
+        if entry.startswith("file://"):
+            entry = entry[len("file://"):]
+        if Path(entry).suffix.lower() in VIDEO_SUFFIXES:
+            local.append(entry)
+    if not local:
+        return None
+    return "movie" if len(local) == 1 else "tv"
+
+
+def parse_search_results(kind: str, data: object) -> list[MediaMeta]:
+    """Map a TMDB search payload to ``MediaMeta`` items (pure)."""
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        return []
+    out: list[MediaMeta] = []
+    for item in data["results"]:
+        if not isinstance(item, dict):
+            continue
+        title = item.get("title") if kind == "movie" else item.get("name")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        date = item.get("release_date") if kind == "movie" else item.get("first_air_date")
+        year = int(date[:4]) if isinstance(date, str) and date[:4].isdigit() else None
+        overview = item.get("overview") or ""
+        poster_path = item.get("poster_path") or ""
+        poster_url = (
+            f"{TMDB_IMAGE_BASE}{poster_path}"
+            if isinstance(poster_path, str) and poster_path.startswith("/")
+            else ""
+        )
+        out.append(
+            MediaMeta(
+                kind=kind,
+                title=title.strip(),
+                year=year,
+                overview=str(overview).strip(),
+                poster_url=poster_url,
+            )
+        )
+    return out
+
+
+def pick_best(candidates: list[MediaMeta], title: str, year: int | None) -> MediaMeta | None:
+    """Choose the TMDB result matching the parsed title (and year when known)."""
+    key = _match_key(title)
+    if not key:
+        return None
+    matches = [meta for meta in candidates if _match_key(meta.title) == key]
+    if not matches:
+        return None
+    if year is not None:
+        exact = [meta for meta in matches if meta.year == year]
+        if exact:
+            return exact[0]
+        if len(matches) == 1:
+            return matches[0]
+        return None  # several remakes and the year did not disambiguate
+    return matches[0]
+
+
+def _cache_path(state_file: Path) -> Path:
+    return state_file.parent / "metadata_cache.json"
+
+
+def _poster_cache_dir(state_file: Path) -> Path:
+    return state_file.parent / "posters"
+
+
+def _load_cache(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_cache(path: Path, cache: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(cache))
+    except OSError as exc:  # a broken cache must never break playback
+        logger.warning("Could not write metadata cache %s: %s", path, exc)
+
+
+def _meta_to_dict(meta: MediaMeta) -> dict:
+    return {
+        "kind": meta.kind,
+        "title": meta.title,
+        "year": meta.year,
+        "overview": meta.overview,
+        "poster_url": meta.poster_url,
+        "season": meta.season,
+    }
+
+
+def _meta_from_dict(raw: object) -> MediaMeta | None:
+    if not isinstance(raw, dict):
+        return None
+    kind, title = raw.get("kind"), raw.get("title")
+    if kind not in ("movie", "tv") or not isinstance(title, str) or not title.strip():
+        return None
+    year, season = raw.get("year"), raw.get("season")
+    if year is not None and not isinstance(year, int):
+        return None
+    if season is not None and not isinstance(season, int):
+        return None
+    overview = raw.get("overview") or ""
+    poster_url = raw.get("poster_url") or ""
+    if not isinstance(overview, str) or not isinstance(poster_url, str):
+        return None
+    return MediaMeta(
+        kind=kind,
+        title=title.strip(),
+        year=year,
+        overview=overview.strip(),
+        poster_url=poster_url,
+        season=season,
+    )
+
+
+def _cache_lookup(cache: dict, key: str) -> object:
+    if key not in cache:
+        return _MISSING
+    raw = cache[key]
+    if raw is None:
+        return None  # cached negative result
+    meta = _meta_from_dict(raw)
+    return meta if meta is not None else _MISSING
+
+
+async def _get_json(url: str, params: dict) -> object | None:
+    try:
+        timeout = aiohttp.ClientTimeout(total=TMDB_TIMEOUT)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url, params=params) as resp:
+                if resp.status != 200:
+                    logger.warning("TMDB request failed (HTTP %s)", resp.status)
+                    return None
+                return await resp.json(content_type=None)
+    except Exception as exc:  # noqa: BLE001 — metadata is decorative, never fatal
+        logger.warning("TMDB request failed: %s", exc)
+        return None
+
+
+async def _get_bytes(url: str) -> bytes | None:
+    try:
+        timeout = aiohttp.ClientTimeout(total=TMDB_TIMEOUT)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    logger.warning("Poster download failed (HTTP %s)", resp.status)
+                    return None
+                data = await resp.read()
+                return data or None
+    except Exception as exc:  # noqa: BLE001 — metadata is decorative, never fatal
+        logger.warning("Poster download failed: %s", exc)
+        return None
+
+
+async def _tmdb_search(
+    kind: str, title: str, year: int | None, api_key: str
+) -> list[MediaMeta] | None:
+    endpoint = "movie" if kind == "movie" else "tv"
+    params = {"api_key": api_key, "query": title, "include_adult": "false"}
+    if year is not None:
+        params["year" if kind == "movie" else "first_air_date_year"] = str(year)
+    data = await _get_json(f"{TMDB_API_BASE}/search/{endpoint}", params)
+    if data is None:
+        return None
+    return parse_search_results(kind, data)
+
+
+async def resolve(settings, playlist: Playlist) -> MediaMeta | None:
+    """Resolve (and cache) metadata for one local playlist, best-effort."""
+    if not settings.tmdb_api_key or playlist.category.lower() == "tutorials":
+        return None
+    cache_file = _cache_path(settings.state_file)
+    cache = _load_cache(cache_file)
+    key = str(playlist.path)
+    cached = _cache_lookup(cache, key)
+    if cached is not _MISSING:
+        return cached  # MediaMeta or cached None (negative result)
+
+    kind = playlist_kind(playlist.path)
+    if kind is None:
+        return None
+    title, year, season = parse_playlist_name(playlist.name)
+    if not title:
+        return None
+
+    for candidate_kind in (kind, "tv" if kind == "movie" else "movie"):
+        results = await _tmdb_search(candidate_kind, title, year, settings.tmdb_api_key)
+        if results is None:
+            return None  # transient/API error: don't poison the cache
+        meta = pick_best(results, title, year)
+        if meta is None:
+            continue
+        if candidate_kind == "tv" and season is not None:
+            meta = MediaMeta(
+                kind=meta.kind,
+                title=meta.title,
+                year=meta.year,
+                overview=meta.overview,
+                poster_url=meta.poster_url,
+                season=season,
+            )
+        cache[key] = _meta_to_dict(meta)
+        _save_cache(cache_file, cache)
+        return meta
+
+    cache[key] = None  # definitive miss; cache it so we don't re-query
+    _save_cache(cache_file, cache)
+    return None
+
+
+async def poster_file(settings, playlist: Playlist, meta: MediaMeta) -> Path | None:
+    """Return the cached poster path, downloading it once if needed."""
+    if not meta.poster_url:
+        return None
+    digest = hashlib.sha1(meta.poster_url.encode()).hexdigest()
+    dest = _poster_cache_dir(settings.state_file) / f"{digest}.jpg"
+    try:
+        if dest.is_file() and dest.stat().st_size > 0:
+            return dest
+    except OSError:
+        pass
+    data = await _get_bytes(meta.poster_url)
+    if not data:
+        return None
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    except OSError as exc:
+        logger.warning("Could not cache poster %s: %s", dest, exc)
+        return None
+    return dest
+
+
+def playlist_for_media(
+    playlists: list[Playlist], media_path: str | None
+) -> Playlist | None:
+    """Find the library playlist containing ``media_path`` (mpv's current path)."""
+    if not media_path or media_path.startswith(("http://", "https://")):
+        return None
+    if media_path.startswith("file://"):
+        media_path = media_path[len("file://"):]
+    target = Path(media_path)
+    try:
+        target = target.resolve()
+    except OSError:
+        pass
+    for playlist in playlists:
+        try:
+            entries = read_entries(playlist.path)
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.startswith(("http://", "https://")):
+                continue
+            if entry.startswith("file://"):
+                entry = entry[len("file://"):]
+            candidate = Path(entry)
+            if not candidate.is_absolute():
+                candidate = playlist.path.parent / candidate
+            try:
+                candidate = candidate.resolve()
+            except OSError:
+                pass
+            if candidate == target:
+                return playlist
+    return None
