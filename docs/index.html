@@ -478,10 +478,12 @@
 
   .shot {
     margin-top: 1.5rem;
+    scroll-margin-top: 60px;
   }
 
-  .shot img {
+  .shot video {
     width: 100%;
+    height: auto;
     display: block;
     border-radius: 8px;
     border: 1px solid var(--border);
@@ -819,8 +821,12 @@
       <div class="card"><span class="tile">🩺</span><b>Runs itself</b><p>Auto-updating yt-dlp, playlist doctor &amp; repair, disk GC, one-screen health check.</p></div>
     </div>
 
-    <div class="shot">
-      <img src="demo.svg" alt="Telegram chat with tg-mpv-bot: category buttons, URL streaming and the now-playing panel">
+    <div class="shot" id="demo">
+      <video controls playsinline preload="none" width="1920" height="1080"
+             poster="tg-mpv-bot.jpg" src="tg-mpv-bot.mp4"
+             aria-label="Demo of controlling mpv from Telegram">
+        <a href="tg-mpv-bot.mp4">Watch the 53-second demo (MP4)</a>
+      </video>
     </div>
   </section>
 
