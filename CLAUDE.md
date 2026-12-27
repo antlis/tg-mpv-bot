@@ -208,9 +208,10 @@ the complete loop below; the full playbook is in
 4. **Review loop:** run `python3 scripts/factory_review.py <PR> --wait --json` and wait for a verdict
    for the current head SHA. Only exit `0` (clean) for the current head counts. On findings, fix
    every finding, rerun targeted checks, commit and push; the push starts a new review for the new
-   head, then repeat. Cap at 3 fix/push cycles, then comment the remaining findings and stop for a
-   human. Draft/unavailable/error/pending timeouts or an exhausted loop are blockers: comment them
-   and stop.
+   head, then repeat. Never stop with unresolved review findings; keep fixing until the current head
+   is clean. Only stop for a human when review is unavailable or a finding requires a product
+   decision, and surface the exact finding. Draft/unavailable/error/pending timeouts are blockers:
+   comment them and stop.
 5. **QA:** once review is clean for the current head and required CI (`test (3.11)`, `test (3.12)`,
    `test (3.13)`, `nix`) is green, run `python3 scripts/factory_qa.py <PR>`. It posts/updates one
    sticky PR comment (`<!-- factory-qa -->`) with the head-bound review verdict, CI checks,
@@ -265,9 +266,11 @@ python3 scripts/factory_review.py <PR> --wait --json
 Exit codes: `0` clean, `1` findings (the review body is printed), `2` pending/timeout, `3`
 draft/failed/unavailable/unknown. Treat only exit 0 for the current head as clean, and mark a
 draft PR ready (`gh pr ready <PR>`) once local checks pass so review can run. On findings, fix
-every finding, rerun the targeted checks, commit and push; the push triggers a new review. Cap at
-3 fix/push cycles, then stop for a human. Move the issue to **Ready for QA** only when the review
-is clean for the current head and required CI is green; never merge automatically.
+every finding, rerun the targeted checks, commit and push; the push triggers a new review. Never
+stop with unresolved review findings; keep fixing until the current head is clean. Only stop for a
+human when review is unavailable or a finding requires a product decision. Move the issue to
+**Ready for QA** only when the review is clean for the current head and required CI is green;
+never merge automatically.
 
 After review is clean, run `python3 scripts/factory_qa.py <PR>`. It updates one sticky PR comment
 (`<!-- factory-qa -->`) with the head-bound review/CI gates, mergeability, linked issue acceptance
