@@ -104,6 +104,23 @@ class EvaluateTests(unittest.TestCase):
             )
             self.assertEqual(report["verdict"], "failed")
 
+    def test_required_checks_uses_github_api_endpoint(self):
+        seen = []
+
+        def fake_gh_json(*args):
+            seen.append(args)
+            return {"contexts": ["test (3.11)"]}
+
+        original = qa.gh_json
+        qa.gh_json = fake_gh_json
+        try:
+            checks, source = qa.required_checks("o/r", "master")
+        finally:
+            qa.gh_json = original
+        self.assertEqual(checks, ["test (3.11)"])
+        self.assertEqual(source, "branch protection")
+        self.assertEqual(seen, [("api", "repos/o/r/branches/master/protection/required_status_checks")])
+
     def test_required_check_lookup_failure_is_pending(self):
         report = qa.evaluate_qa(
             pr(), REVIEW, CHECKS, REQUIRED, ISSUE, "o/r",

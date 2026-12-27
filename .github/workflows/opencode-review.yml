@@ -4,12 +4,14 @@ name: OpenCode review
 # repository variable OPENCODE_MODEL to override the model. Without the key, or if OpenCode
 # errors, no comment is posted and the workflow still succeeds, so the review never blocks a PR.
 on:
-  pull_request:
+  # pull_request_target runs this workflow from the base branch, so a PR cannot alter the
+  # workflow or read the secret through its own diff; only same-repo PRs are reviewed below.
+  pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
 
 jobs:
   review:
-    if: github.event.pull_request.draft == false
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -78,7 +78,7 @@ def parse_acceptance_criteria(body: str) -> list[dict]:
 
 def required_checks(repo: str, base: str) -> tuple[list[str], str]:
     try:
-        res = gh_json(f"repos/{repo}/branches/{base}/protection/required_status_checks")
+        res = gh_json("api", f"repos/{repo}/branches/{base}/protection/required_status_checks")
         contexts = res.get("contexts") or []
         if contexts:
             return contexts, "branch protection"
