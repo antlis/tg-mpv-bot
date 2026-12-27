@@ -24,9 +24,11 @@ class FakeMessage:
     def __init__(self, *, photo=None):
         self.photo = photo
         self.chat = SimpleNamespace(id=123)
+        self.answer = AsyncMock()
         self.reply = AsyncMock()
         self.reply_photo = AsyncMock()
         self.edit_text = AsyncMock()
+        self.edit_media = AsyncMock()
         self.edit_caption = AsyncMock()
         self.delete = AsyncMock()
 
@@ -129,7 +131,8 @@ async def test_send_panel_photo_new_and_in_place_edit(tmp_path, settings, monkey
 
     photo_msg = FakeMessage(photo=[object()])
     await commands._send_panel(photo_msg, edit=True)
-    photo_msg.edit_caption.assert_awaited_once()
+    photo_msg.edit_media.assert_awaited_once()
+    photo_msg.edit_caption.assert_not_awaited()
     photo_msg.edit_text.assert_not_awaited()
 
     text_msg = FakeMessage()
@@ -139,6 +142,37 @@ async def test_send_panel_photo_new_and_in_place_edit(tmp_path, settings, monkey
     assert "🎬 Inception (2010)" in edited
     assert "A thief enters dreams" in edited
     text_msg.edit_caption.assert_not_awaited()
+
+
+async def test_send_panel_replaces_photo_when_metadata_disappears(
+    tmp_path, settings, monkeypatch
+):
+    pl = _playlist(tmp_path)
+    monkeypatch.setattr(commands, "_current_playlist", AsyncMock(return_value=pl))
+    monkeypatch.setattr(commands, "_meta_and_poster", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(
+        commands,
+        "_ipc",
+        AsyncMock(return_value=(("▶ playing", False, "/v.mp4"), None)),
+    )
+    msg = FakeMessage(photo=[object()])
+    await commands._send_panel(msg, edit=True)
+    msg.answer.assert_awaited_once()
+    msg.delete.assert_awaited_once()
+    msg.edit_media.assert_not_awaited()
+    msg.edit_caption.assert_not_awaited()
+    msg.edit_text.assert_not_awaited()
+
+
+async def test_cb_media_play_rejects_malformed_callback(monkeypatch):
+    plays = []
+    monkeypatch.setattr(commands.player, "play", lambda *a, **k: plays.append(a))
+    msg = FakeMessage()
+    query = FakeQuery("mplay:bad", msg)
+    await commands.cb_media_play(query)
+    assert plays == []
+    query.answer.assert_awaited_once()
+    assert query.answer.await_args.kwargs.get("show_alert") is True
 
 
 async def test_send_panel_falls_back_to_text_without_metadata(

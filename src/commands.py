@@ -27,7 +27,14 @@ from aiogram import F, Router
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
-from aiogram.types import CallbackQuery, ForceReply, FSInputFile, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    ForceReply,
+    FSInputFile,
+    InlineKeyboardMarkup,
+    InputMediaPhoto,
+    Message,
+)
 
 from . import download, generate, keyboards, metadata, player, playlists, recorder, state
 from .config import get_settings
@@ -1083,10 +1090,22 @@ async def _send_panel(message: Message, *, edit: bool = False) -> None:
     caption = _panel_caption(body, meta, replace_title=True) if meta else body
     if edit:
         if getattr(message, "photo", None):
-            try:
-                await message.edit_caption(caption=caption, reply_markup=kb)
-            except TelegramBadRequest:
-                pass  # "message is not modified" when nothing changed — ignore
+            if meta is not None and poster is not None:
+                try:
+                    await message.edit_media(
+                        InputMediaPhoto(media=FSInputFile(poster), caption=caption),
+                        reply_markup=kb,
+                    )
+                except TelegramBadRequest:
+                    pass  # unchanged/unsupported media edit — keep the panel usable
+            else:
+                # A photo panel cannot become text in place; replace the message so
+                # playback without metadata never shows the previous film's poster.
+                try:
+                    await message.answer(caption, reply_markup=kb)
+                    await message.delete()
+                except TelegramBadRequest:
+                    pass
         else:
             try:
                 await message.edit_text(caption, reply_markup=kb)
@@ -1456,9 +1475,17 @@ async def cb_subcategory(query: CallbackQuery) -> None:
     await query.answer()
 
 
+def _callback_index(data: str, prefix: str) -> int | None:
+    raw = data[len(prefix) :]
+    return int(raw) if raw.isdigit() else None
+
+
 @router.callback_query(F.data.startswith("pl:"))
 async def cb_play(query: CallbackQuery) -> None:
-    idx = int(query.data[len("pl:") :])
+    idx = _callback_index(query.data, "pl:")
+    if idx is None:
+        await query.answer("Invalid button", show_alert=True)
+        return
     pls = await asyncio.to_thread(_all_playlists)
     if not (0 <= idx < len(pls)):
         await query.answer("Playlist no longer available", show_alert=True)
@@ -1494,7 +1521,10 @@ async def _send_media_card(
 
 @router.callback_query(F.data.startswith("mplay:"))
 async def cb_media_play(query: CallbackQuery) -> None:
-    idx = int(query.data[len("mplay:") :])
+    idx = _callback_index(query.data, "mplay:")
+    if idx is None:
+        await query.answer("Invalid button", show_alert=True)
+        return
     pls = await asyncio.to_thread(_all_playlists)
     if not (0 <= idx < len(pls)):
         await query.answer("Playlist no longer available", show_alert=True)
