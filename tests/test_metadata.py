@@ -285,6 +285,7 @@ async def test_poster_file_downloads_once(tmp_path, monkeypatch):
         return b"jpeg-bytes"
 
     monkeypatch.setattr(metadata, "_get_bytes", fake_bytes)
+    metadata._POSTER_FAILED.clear()
     s = _settings(tmp_path)
     pl = _playlist(tmp_path, "Inception", ["film.mkv"])
     meta = _movie()
@@ -295,6 +296,31 @@ async def test_poster_file_downloads_once(tmp_path, monkeypatch):
     assert first.read_bytes() == b"jpeg-bytes"
     assert len(downloads) == 1
     assert await metadata.poster_file(s, pl, _movie(poster="")) is None
+
+
+async def test_poster_failure_is_cached_with_retry_window(tmp_path, monkeypatch):
+    downloads = []
+
+    async def fake_bytes(url):
+        downloads.append(url)
+        return None
+
+    now = [100.0]
+    monkeypatch.setattr(metadata, "_get_bytes", fake_bytes)
+    monkeypatch.setattr(metadata.time, "monotonic", lambda: now[0])
+    metadata._POSTER_FAILED.clear()
+    s = _settings(tmp_path)
+    pl = _playlist(tmp_path, "Inception", ["film.mkv"])
+    meta = _movie(poster="/fail.jpg")
+
+    assert await metadata.poster_file(s, pl, meta) is None
+    assert await metadata.poster_file(s, pl, meta) is None
+    assert len(downloads) == 1
+
+    now[0] += metadata.POSTER_RETRY_AFTER + 1
+    assert await metadata.poster_file(s, pl, meta) is None
+    assert len(downloads) == 2
+    metadata._POSTER_FAILED.clear()
 
 
 def test_playlist_for_media_resolves_relative_and_absolute(tmp_path):

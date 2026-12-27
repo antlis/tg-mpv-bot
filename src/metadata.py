@@ -12,7 +12,10 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
+import tempfile
+import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,6 +31,8 @@ TMDB_API_BASE = "https://api.themoviedb.org/3"
 TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
 TMDB_TIMEOUT = 5.0
 MAX_POSTER_BYTES = 5 * 1024 * 1024
+POSTER_RETRY_AFTER = 300.0
+_POSTER_FAILED: dict[str, float] = {}
 
 _SEASON_RE = re.compile(
     r"\b(?:season\s*0*(\d{1,2})|s0*(\d{1,2})(?:e0*\d{1,3})?)\b", re.I
@@ -356,17 +361,34 @@ async def poster_file(settings, playlist: Playlist, meta: MediaMeta) -> Path | N
 
     if await asyncio.to_thread(cached):
         return dest
+    now = time.monotonic()
+    retry_at = _POSTER_FAILED.get(meta.poster_url)
+    if retry_at is not None and now < retry_at:
+        return None
     data = await _get_bytes(meta.poster_url)
     if not data:
+        _POSTER_FAILED[meta.poster_url] = now + POSTER_RETRY_AFTER
         return None
+    _POSTER_FAILED.pop(meta.poster_url, None)
 
     def write_poster() -> bool:
+        tmp: Path | None = None
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
+            with tempfile.NamedTemporaryFile(
+                dir=dest.parent, suffix=".tmp", delete=False
+            ) as fh:
+                tmp = Path(fh.name)
+                fh.write(data)
+            os.replace(tmp, dest)
             return True
         except OSError as exc:
             logger.warning("Could not cache poster %s: %s", dest, exc)
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
             return False
 
     if not await asyncio.to_thread(write_poster):
