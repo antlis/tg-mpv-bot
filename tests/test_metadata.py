@@ -65,6 +65,33 @@ def test_parse_playlist_name_keeps_future_number_in_title():
     )
 
 
+def test_store_cache_entry_preserves_other_entries(tmp_path):
+    cache_file = tmp_path / "state" / "metadata_cache.json"
+    cache_file.parent.mkdir(parents=True)
+    cache_file.write_text(json.dumps({"other": {"fingerprint": "x", "meta": None}}))
+    metadata._store_cache_entry(cache_file, "new", {"fingerprint": "y", "meta": None})
+    data = json.loads(cache_file.read_text())
+    assert set(data) == {"other", "new"}
+    assert not list(cache_file.parent.glob("*.tmp"))
+
+
+async def test_tmdb_search_uses_v3_query_or_v4_bearer(monkeypatch):
+    calls = []
+
+    async def fake_json(url, params, headers=None):
+        calls.append((params, headers))
+        return {"results": []}
+
+    monkeypatch.setattr(metadata, "_get_json", fake_json)
+    await metadata._tmdb_search("movie", "Inception", 2010, "abc123")
+    assert calls[0][0]["api_key"] == "abc123"
+    assert calls[0][1] is None
+
+    await metadata._tmdb_search("tv", "Show", None, "eyJ.payload.token")
+    assert "api_key" not in calls[1][0]
+    assert calls[1][1] == {"Authorization": "Bearer eyJ.payload.token"}
+
+
 def test_playlist_token_is_stable():
     token = metadata.playlist_token(Path("/videos/movie/playlists/Inception.m3u"))
     assert token == metadata.playlist_token(Path("/videos/movie/playlists/Inception.m3u"))

@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ TMDB_TIMEOUT = 5.0
 MAX_POSTER_BYTES = 5 * 1024 * 1024
 POSTER_RETRY_AFTER = 300.0
 _POSTER_FAILED: dict[str, float] = {}
+_CACHE_LOCK = threading.Lock()
 
 _SEASON_RE = re.compile(
     r"\b(?:season\s*0*(\d{1,2})|s0*(\d{1,2})(?:e0*\d{1,3})?)\b", re.I
@@ -196,11 +198,30 @@ def _load_cache(path: Path) -> dict:
 
 
 def _save_cache(path: Path, cache: dict) -> None:
+    tmp: Path | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(cache))
+        with tempfile.NamedTemporaryFile(
+            "w", dir=path.parent, suffix=".tmp", delete=False
+        ) as fh:
+            tmp = Path(fh.name)
+            json.dump(cache, fh)
+        os.replace(tmp, path)
     except OSError as exc:  # a broken cache must never break playback
         logger.warning("Could not write metadata cache %s: %s", path, exc)
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _store_cache_entry(path: Path, key: str, entry: dict) -> None:
+    """Merge one entry under a lock so concurrent resolutions don't clobber each other."""
+    with _CACHE_LOCK:
+        cache = _load_cache(path)
+        cache[key] = entry
+        _save_cache(path, cache)
 
 
 def _meta_to_dict(meta: MediaMeta) -> dict:
@@ -260,17 +281,19 @@ def _cache_lookup(cache: dict, key: str, fingerprint: str) -> object:
     return meta if meta is not None else _MISSING
 
 
-async def _get_json(url: str, params: dict) -> object | None:
+async def _get_json(
+    url: str, params: dict, headers: dict | None = None
+) -> object | None:
     try:
         timeout = aiohttp.ClientTimeout(total=TMDB_TIMEOUT)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, params=params) as resp:
+            async with session.get(url, params=params, headers=headers) as resp:
                 if resp.status != 200:
                     logger.warning("TMDB request failed (HTTP %s)", resp.status)
                     return None
                 return await resp.json(content_type=None)
     except Exception as exc:  # noqa: BLE001 — metadata is decorative, never fatal
-        logger.warning("TMDB request failed: %s", exc)
+        logger.warning("TMDB request failed: %s", type(exc).__name__)
         return None
 
 
@@ -293,7 +316,7 @@ async def _get_bytes(url: str) -> bytes | None:
                     data.extend(chunk)
                 return bytes(data) or None
     except Exception as exc:  # noqa: BLE001 — metadata is decorative, never fatal
-        logger.warning("Poster download failed: %s", exc)
+        logger.warning("Poster download failed: %s", type(exc).__name__)
         return None
 
 
@@ -301,10 +324,16 @@ async def _tmdb_search(
     kind: str, title: str, year: int | None, api_key: str
 ) -> list[MediaMeta] | None:
     endpoint = "movie" if kind == "movie" else "tv"
-    params = {"api_key": api_key, "query": title, "include_adult": "false"}
+    params = {"query": title, "include_adult": "false"}
+    headers: dict[str, str] | None = None
+    # TMDB v3 keys only work as api_key query params; v4 JWT tokens use Bearer auth.
+    if "." in api_key:
+        headers = {"Authorization": f"Bearer {api_key}"}
+    else:
+        params["api_key"] = api_key
     if year is not None:
         params["year" if kind == "movie" else "first_air_date_year"] = str(year)
-    data = await _get_json(f"{TMDB_API_BASE}/search/{endpoint}", params)
+    data = await _get_json(f"{TMDB_API_BASE}/search/{endpoint}", params, headers)
     if data is None:
         return None
     return parse_search_results(kind, data)
@@ -347,12 +376,12 @@ async def resolve(settings, playlist: Playlist) -> MediaMeta | None:
                 poster_url=meta.poster_url,
                 season=season,
             )
-        cache[key] = {"fingerprint": fingerprint, "meta": _meta_to_dict(meta)}
-        await asyncio.to_thread(_save_cache, cache_file, cache)
+        entry = {"fingerprint": fingerprint, "meta": _meta_to_dict(meta)}
+        await asyncio.to_thread(_store_cache_entry, cache_file, key, entry)
         return meta
 
-    cache[key] = {"fingerprint": fingerprint, "meta": None}
-    await asyncio.to_thread(_save_cache, cache_file, cache)
+    entry = {"fingerprint": fingerprint, "meta": None}
+    await asyncio.to_thread(_store_cache_entry, cache_file, key, entry)
     return None
 
 
