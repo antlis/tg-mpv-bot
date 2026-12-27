@@ -19,7 +19,7 @@ clashes (≤64 bytes):
     s:<ci>:<si>          → subcategory #si of category #ci (→ playlist page 0)
     s:<ci>:<si>:<pg>     → page <pg> of that subcategory
     pl:<global_index>    → open media card (or play directly if no metadata)
-    mplay:<global_index> → play from an open media card
+    mplay:<token>        → play from an open media card (stable path token)
     mback                → close the media card and return to the list below
     ep:<n>               → jump to 0-based item <n> of mpv's *current* playlist
     eps:<pg>             → page <pg> of the episode picker
@@ -138,12 +138,12 @@ def now_playing_keyboard(
     ])
 
 
-def media_card_keyboard(global_index: int) -> InlineKeyboardMarkup:
+def media_card_keyboard(token: str) -> InlineKeyboardMarkup:
     """Play / Back buttons for a movie or show card sent by a ``pl:`` tap."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="▶ Play", callback_data=f"mplay:{global_index}"),
+                InlineKeyboardButton(text="▶ Play", callback_data=f"mplay:{token}"),
                 InlineKeyboardButton(text="← Back", callback_data="mback"),
             ]
         ]

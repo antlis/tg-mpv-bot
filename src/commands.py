@@ -1496,7 +1496,7 @@ async def cb_play(query: CallbackQuery) -> None:
     if (
         meta is not None
         and poster is not None
-        and await _send_media_card(query, idx, meta, poster)
+        and await _send_media_card(query, metadata.playlist_token(pl.path), meta, poster)
     ):
         return
     _remember_chat(query.message)
@@ -1505,14 +1505,14 @@ async def cb_play(query: CallbackQuery) -> None:
 
 
 async def _send_media_card(
-    query: CallbackQuery, idx: int, meta: metadata.MediaMeta, poster: Path
+    query: CallbackQuery, token: str, meta: metadata.MediaMeta, poster: Path
 ) -> bool:
     """Send the photo card for a matched movie/show; False if Telegram refuses it."""
     try:
         await query.message.reply_photo(
             FSInputFile(poster),
             caption=_card_caption(meta),
-            reply_markup=media_card_keyboard(idx),
+            reply_markup=media_card_keyboard(token),
         )
         return True
     except TelegramBadRequest:
@@ -1521,15 +1521,15 @@ async def _send_media_card(
 
 @router.callback_query(F.data.startswith("mplay:"))
 async def cb_media_play(query: CallbackQuery) -> None:
-    idx = _callback_index(query.data, "mplay:")
-    if idx is None:
+    token = query.data[len("mplay:") :]
+    if not re.fullmatch(r"[0-9a-f]{16}", token):
         await query.answer("Invalid button", show_alert=True)
         return
     pls = await asyncio.to_thread(_all_playlists)
-    if not (0 <= idx < len(pls)):
+    pl = next((p for p in pls if metadata.playlist_token(p.path) == token), None)
+    if pl is None:
         await query.answer("Playlist no longer available", show_alert=True)
         return
-    pl = pls[idx]
     await query.answer(f"▶ {pl.display[:60]}")
     _remember_chat(query.message)
     await asyncio.to_thread(player.play, get_settings(), pl.path)

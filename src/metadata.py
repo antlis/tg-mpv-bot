@@ -64,6 +64,7 @@ def _match_key(text: str) -> str:
 
 def parse_playlist_name(name: str) -> tuple[str, int | None, int | None]:
     """Return ``(title, year, season)`` parsed from a playlist filename."""
+    # prettify() strips release/quality tokens, leaving a trailing year matchable.
     original = prettify(name)
     text = original
     season: int | None = None
@@ -87,6 +88,11 @@ def parse_playlist_name(name: str) -> tuple[str, int | None, int | None]:
             break
     title = text.strip(" -–—:.,") or original
     return title, year, season
+
+
+def playlist_token(path: Path) -> str:
+    """Stable callback token for a playlist path (survives rescans/restarts)."""
+    return hashlib.sha1(str(path).encode()).hexdigest()[:16]
 
 
 def playlist_kind(playlist_path: Path) -> str | None:

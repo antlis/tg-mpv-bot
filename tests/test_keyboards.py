@@ -187,10 +187,10 @@ def test_play_pause_toggle_label_reflects_state():
 
 def test_media_card_keyboard_callbacks():
     from src.keyboards import media_card_keyboard
-    kb = media_card_keyboard(5)
+    kb = media_card_keyboard("abcdef0123456789")
     buttons = [b for row in kb.inline_keyboard for b in row]
     assert [(b.text, b.callback_data) for b in buttons] == [
-        ("▶ Play", "mplay:5"),
+        ("▶ Play", "mplay:abcdef0123456789"),
         ("← Back", "mback"),
     ]
 

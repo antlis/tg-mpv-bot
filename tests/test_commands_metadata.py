@@ -164,6 +164,27 @@ async def test_send_panel_replaces_photo_when_metadata_disappears(
     msg.edit_text.assert_not_awaited()
 
 
+async def test_cb_media_play_resolves_token_after_library_rescan(
+    tmp_path, settings, monkeypatch
+):
+    pl = _playlist(tmp_path)
+    other = Playlist(name="Other", category="movie", path=tmp_path / "other.m3u")
+    plays = []
+    monkeypatch.setattr(commands, "_all_playlists", lambda: [other, pl])
+    monkeypatch.setattr(
+        commands, "_meta_and_poster", AsyncMock(return_value=(None, None))
+    )
+    monkeypatch.setattr(commands, "panel_markup", AsyncMock(return_value="kb"))
+    monkeypatch.setattr(commands.player, "play", lambda *a, **k: plays.append(a))
+    msg = FakeMessage()
+    query = FakeQuery(f"mplay:{metadata.playlist_token(pl.path)}", msg)
+
+    await commands.cb_media_play(query)
+    assert len(plays) == 1
+    assert plays[0][1] == pl.path  # the original playlist, not whichever is at that index
+    msg.reply.assert_awaited_once()
+
+
 async def test_cb_media_play_rejects_malformed_callback(monkeypatch):
     plays = []
     monkeypatch.setattr(commands.player, "play", lambda *a, **k: plays.append(a))
@@ -213,8 +234,9 @@ async def test_cb_play_opens_media_card_instead_of_playing(
     kw = msg.reply_photo.await_args.kwargs
     assert "Inception (2010)" in kw["caption"]
     buttons = [b for row in kw["reply_markup"].inline_keyboard for b in row]
+    token = metadata.playlist_token(pl.path)
     assert [(b.text, b.callback_data) for b in buttons] == [
-        ("▶ Play", "mplay:0"),
+        ("▶ Play", f"mplay:{token}"),
         ("← Back", "mback"),
     ]
 
@@ -249,7 +271,7 @@ async def test_cb_media_play_edits_card_into_photo_panel(
     monkeypatch.setattr(commands, "panel_markup", AsyncMock(return_value="kb"))
     monkeypatch.setattr(commands.player, "play", lambda *a, **k: plays.append(a))
     msg = FakeMessage(photo=[object()])
-    query = FakeQuery("mplay:0", msg)
+    query = FakeQuery(f"mplay:{metadata.playlist_token(pl.path)}", msg)
 
     await commands.cb_media_play(query)
     assert len(plays) == 1

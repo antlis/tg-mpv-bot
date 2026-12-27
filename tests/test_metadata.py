@@ -1,5 +1,6 @@
 """Tests for TMDB metadata parsing, matching, caching and poster reuse."""
 import json
+from pathlib import Path
 
 from src import metadata
 from src.config import Settings
@@ -43,6 +44,7 @@ def test_parse_playlist_name_movie_year():
         1981,
         None,
     )
+    assert metadata.parse_playlist_name("Movie 2020 1080p") == ("Movie", 2020, None)
 
 
 def test_parse_playlist_name_seasons():
@@ -61,6 +63,13 @@ def test_parse_playlist_name_keeps_future_number_in_title():
         None,
         None,
     )
+
+
+def test_playlist_token_is_stable():
+    token = metadata.playlist_token(Path("/videos/movie/playlists/Inception.m3u"))
+    assert token == metadata.playlist_token(Path("/videos/movie/playlists/Inception.m3u"))
+    assert len(token) == 16
+    assert token != metadata.playlist_token(Path("/videos/movie/playlists/Other.m3u"))
 
 
 def test_playlist_kind(tmp_path):
