@@ -34,6 +34,20 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(review.parse_verdict("## Low\n- nit"), "findings")
         self.assertEqual(review.parse_verdict("looks fine"), "unknown")
 
+    def test_headings_with_no_findings_are_clean(self):
+        body = (
+            "<!-- opencode-review -->\n\n## High\n\nNo findings.\n\n"
+            "## Medium\n\nNo findings.\n\n## Low\n\nNo findings.\n"
+        )
+        self.assertEqual(review.parse_verdict(body), "clean")
+        mixed = body.replace("## Medium\n\nNo findings.", "## Medium\n\n- bug")
+        self.assertEqual(review.parse_verdict(mixed), "findings")
+
+    def test_empty_or_preamble_review_is_not_clean(self):
+        self.assertEqual(review.parse_verdict("## High\n\n## Medium\n\nNo findings."), "findings")
+        self.assertEqual(review.parse_verdict("intro finding\n\n## High\n\nNo findings."), "findings")
+        self.assertEqual(review.parse_verdict("## High\n"), "findings")
+
     def test_extracts_run_id(self):
         self.assertEqual(review.extract_run_id("Updated · [run](https://github.com/o/r/actions/runs/42)"), 42)
         self.assertIsNone(review.extract_run_id("no run link"))

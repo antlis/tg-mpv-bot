@@ -197,14 +197,33 @@ jobs:
             echo "::error::OpenCode review produced no usable review for this head."
             exit 1
           fi
-          if grep -Eq '^#{2,3}[[:space:]]+(High|Medium|Low)([[:space:]]|$)' "$review"; then
-            echo "::error::OpenCode review reported findings; fix all findings before merging."
-            cat "$review"
-            exit 1
-          fi
-          if ! grep -Eq '^[[:space:]]*No findings\.?[[:space:]]*$' "$review"; then
-            echo "::error::OpenCode review verdict is not recognized as clean."
-            cat "$review"
-            exit 1
-          fi
-          echo "OpenCode review is clean."
+          python3 - "$review" <<'PY'
+          import re
+          import sys
+
+          def no_findings(section):
+              return bool(re.fullmatch(r"(?is)\s*No findings\.?\s*", section))
+
+          text = open(sys.argv[1]).read()
+          # Strip the comment envelope only when present; the artifact is raw review text.
+          kept = []
+          for line in text.splitlines():
+              if re.fullmatch(r"\s*<!--.*?-->\s*", line):
+                  continue
+              if re.fullmatch(r"\s*Updated: .*\[run\]\([^)]*\)\s*", line):
+                  continue
+              if re.fullmatch(r"\s*\[run\]\([^)]*\)\s*", line):
+                  continue
+              kept.append(line)
+          text = "\n".join(kept).strip("\n")
+          parts = re.split(r"(?mi)^#{2,3}\s+(?:High|Medium|Low)\b[^\n]*\n?", text)
+          if len(parts) > 1:
+              findings = bool(parts[0].strip()) or not all(no_findings(s) for s in parts[1:])
+          else:
+              findings = not no_findings(text)
+          if findings:
+              print("::error::OpenCode review reported findings; fix all findings before merging.")
+              print(text)
+              raise SystemExit(1)
+          print("OpenCode review is clean.")
+          PY
