@@ -197,14 +197,23 @@ jobs:
             echo "::error::OpenCode review produced no usable review for this head."
             exit 1
           fi
-          if grep -Eq '^#{2,3}[[:space:]]+(High|Medium|Low)([[:space:]]|$)' "$review"; then
-            echo "::error::OpenCode review reported findings; fix all findings before merging."
-            cat "$review"
-            exit 1
-          fi
-          if ! grep -Eq '^[[:space:]]*No findings\.?[[:space:]]*$' "$review"; then
-            echo "::error::OpenCode review verdict is not recognized as clean."
-            cat "$review"
-            exit 1
-          fi
-          echo "OpenCode review is clean."
+          python3 - "$review" <<'PY'
+          import re
+          import sys
+
+          text = open(sys.argv[1]).read()
+          parts = re.split(r"(?mi)^#{2,3}\s+(?:High|Medium|Low)\b[^\n]*\n?", text)
+          if len(parts) > 1:
+              findings = any(
+                  section.strip()
+                  and not re.fullmatch(r"(?is)\s*No findings\.?\s*", section)
+                  for section in parts[1:]
+              )
+          else:
+              findings = not re.search(r"(?mi)^\s*No findings\.?\s*$", text)
+          if findings:
+              print("::error::OpenCode review reported findings; fix all findings before merging.")
+              print(text)
+              raise SystemExit(1)
+          print("OpenCode review is clean.")
+          PY

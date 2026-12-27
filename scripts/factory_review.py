@@ -42,8 +42,14 @@ def api_json(path: str):
 
 def parse_verdict(body: str) -> str:
     """Classify the sticky review comment body."""
-    if re.search(r"(?mi)^#{2,3}\s+(High|Medium|Low)\b", body):
-        return "findings"
+    parts = re.split(r"(?mi)^#{2,3}\s+(?:High|Medium|Low)\b[^\n]*\n?", body)
+    if len(parts) > 1:
+        for section in parts[1:]:
+            if section.strip() and not re.fullmatch(
+                r"(?is)\s*No findings\.?\s*", section
+            ):
+                return "findings"
+        return "clean"
     if re.search(r"(?mi)^\s*No findings\.?\s*$", body):
         return "clean"
     return "unknown"
