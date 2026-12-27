@@ -1464,17 +1464,16 @@ async def cb_play(query: CallbackQuery) -> None:
         await query.answer("Playlist no longer available", show_alert=True)
         return
     pl = pls[idx]
+    await query.answer()  # ack before metadata HTTP/poster I/O
     meta, poster = await _meta_and_poster(pl)
     if (
         meta is not None
         and poster is not None
         and await _send_media_card(query, idx, meta, poster)
     ):
-        await query.answer()
         return
     _remember_chat(query.message)
     await asyncio.to_thread(player.play, get_settings(), pl.path)
-    await query.answer(f"▶ {pl.display}")
     await _reply_playing(query.message, f"▶ Playing: {pl.display}", pl=pl)
 
 
@@ -1501,9 +1500,9 @@ async def cb_media_play(query: CallbackQuery) -> None:
         await query.answer("Playlist no longer available", show_alert=True)
         return
     pl = pls[idx]
+    await query.answer(f"▶ {pl.display}")
     _remember_chat(query.message)
     await asyncio.to_thread(player.play, get_settings(), pl.path)
-    await query.answer(f"▶ {pl.display}")
     meta, poster = await _meta_and_poster(pl)
     kb = await panel_markup()
     base = f"▶ Playing: {pl.display}"
