@@ -3,7 +3,7 @@
 Notable changes to **tg-mpv-bot**. Format based on
 [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [1.17.0] — 2026-12-28
 ### Added
 - **Movie/show/cartoon posters and descriptions** (optional `TMDB_API_KEY`): `/library` cards show a
   poster, title/year and overview; playing a matched item puts the poster above the transport controls
