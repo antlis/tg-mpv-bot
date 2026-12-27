@@ -1,0 +1,210 @@
+name: OpenCode review
+
+# Review comment and merge gate on PRs using OpenCode Go. Needs the secret OPENCODE_API_KEY; set the
+# repository variable OPENCODE_MODEL to override the model. The review-gate job fails when the
+# review has findings or no usable verdict, so branch protection can require it and block merges.
+on:
+  # pull_request_target runs this workflow from the base branch, so a PR cannot alter the
+  # workflow or read the secret through its own diff; only same-repo PRs are reviewed below.
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 15
+    steps:
+      - name: Check configuration
+        id: config
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          if [ -n "$OPENCODE_API_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::OPENCODE_API_KEY is not set, so this PR was not reviewed"
+          fi
+
+      - name: Fetch pull request diff
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/review"
+          gh pr diff "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/review/pr.diff"
+          test -s "$RUNNER_TEMP/review/pr.diff"
+
+      - name: Install OpenCode
+        if: steps.config.outputs.enabled == 'true'
+        run: npm install --global @opencode/cli@2.6.4
+
+      - name: Review pull request
+        if: steps.config.outputs.enabled == 'true'
+        working-directory: ${{ runner.temp }}/review
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_MODEL: ${{ vars.OPENCODE_MODEL }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          cat > opencode.json <<'JSON'
+          {
+            "$schema": "https://opencode.ai/config.json",
+            "websearch": false,
+            "permissions": [
+              { "action": "*", "resource": "*", "effect": "deny" }
+            ],
+            "agents": {
+              "reviewer": {
+                "description": "Reviews a pull request diff without using tools",
+                "mode": "primary",
+                "steps": 1,
+                "system": "You are a code reviewer. The complete pull request diff is attached to the prompt. Review only that diff. Do not call tools, run commands, or ask questions. Reply with a Markdown review grouped under `## High`, `## Medium`, and `## Low` headings, or state \"No findings.\" if there are none. For every finding, link the changed line as [path:line](URL), quote the relevant 1-3 lines in a fenced code block, and state the impact and fix.",
+                "permissions": [
+                  { "action": "*", "resource": "*", "effect": "deny" }
+                ]
+              }
+            }
+          }
+          JSON
+          if opencode run --standalone --model "${OPENCODE_MODEL:-opencode-go/gpt-5.6-luna}" \
+            --agent reviewer --file pr.diff \
+            "Review the attached pull request diff. Focus on correctness, regressions, asyncio/event-loop blocking, security, and Telegram/media edge cases. For every finding, cite the changed new-file line as a Markdown link [path:line](https://github.com/${REPOSITORY}/blob/${HEAD_SHA}/path#Lline) and include a short fenced code snippet of the cited lines. Only link files and lines present in the diff." > review.md; then
+            # Strip leaked model control tokens instead of discarding the review.
+            perl -CSD -i -pe 's/<\x{ff5c}[^>\n]*>//g' review.md
+            if [ ! -s review.md ] || ! grep -q '[^[:space:]]' review.md; then
+              echo "::warning::OpenCode produced no usable review, so no comment will be posted."
+              rm -f review.md
+            fi
+          else
+            echo "::warning::OpenCode review failed, so no comment will be posted."
+            rm -f review.md
+          fi
+
+      - name: Upload review
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-review
+          path: ${{ runner.temp }}/review/review.md
+          if-no-files-found: ignore
+
+  comment:
+    # Fork PRs get a read-only token; only comment on branches in this repository.
+    needs: review
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+    timeout-minutes: 5
+    steps:
+      - name: Download review
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: opencode-review
+          path: ${{ runner.temp }}/review
+
+      - name: Post review comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REVIEW_MARKER: '<!-- opencode-review -->'
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          review="$RUNNER_TEMP/review/review.md"
+          if [ ! -s "$review" ]; then
+            echo "::notice::No review to post."
+            exit 0
+          fi
+          # Review text comes from untrusted PR content; break @mentions before posting.
+          perl -CSD -i -pe 's{\@([A-Za-z0-9][A-Za-z0-9-]*)}{\@\x{200b}$1}g' "$review"
+          {
+            printf '%s\n\n' "$REVIEW_MARKER"
+            printf 'Updated: %s · [run](%s)\n\n' "$(date -u '+%Y-%m-%d %H:%M UTC')" "$RUN_URL"
+            cat "$review"
+          } > "$RUNNER_TEMP/review/comment.md"
+          jq -n --rawfile body "$RUNNER_TEMP/review/comment.md" '{body: $body}' > "$RUNNER_TEMP/review/comment.json"
+
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" --paginate > "$RUNNER_TEMP/review/comments.json"
+          jq -s 'add // []' "$RUNNER_TEMP/review/comments.json" > "$RUNNER_TEMP/review/all-comments.json"
+          mapfile -t review_ids < <(jq -r --arg login 'github-actions[bot]' --arg marker "$REVIEW_MARKER" '
+            map(select(.user.login == $login and (.body | contains($marker))))
+            | sort_by(.created_at)
+            | reverse
+            | .[].id
+          ' "$RUNNER_TEMP/review/all-comments.json")
+
+          if [ "${#review_ids[@]}" -gt 0 ]; then
+            keep="${review_ids[0]}"
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$keep" \
+              --input "$RUNNER_TEMP/review/comment.json" --jq '.html_url'
+            for old in "${review_ids[@]:1}"; do
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/comments/$old" >/dev/null
+            done
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+              --input "$RUNNER_TEMP/review/comment.json" --jq '.html_url'
+          fi
+
+  gate:
+    name: review-gate
+    needs: [review, comment]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check review job outcomes
+        env:
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          REVIEW_RESULT: ${{ needs.review.result }}
+          COMMENT_RESULT: ${{ needs.comment.result }}
+        run: |
+          if [ "$PR_DRAFT" = "true" ]; then
+            echo "Draft PR: the review gate will be evaluated when ready for review."
+            exit 0
+          fi
+          if [ "$SAME_REPO" != "true" ]; then
+            echo "::error::Fork PRs are not auto-reviewed, so the review gate cannot pass."
+            exit 1
+          fi
+          if [ "$REVIEW_RESULT" != "success" ] || [ "$COMMENT_RESULT" != "success" ]; then
+            echo "::error::Review workflow did not complete (review=$REVIEW_RESULT, comment=$COMMENT_RESULT)."
+            exit 1
+          fi
+
+      - name: Download review
+        if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: opencode-review
+          path: ${{ runner.temp }}/review
+
+      - name: Require clean review
+        if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          review="$RUNNER_TEMP/review/review.md"
+          if [ ! -s "$review" ]; then
+            echo "::error::OpenCode review produced no usable review for this head."
+            exit 1
+          fi
+          if grep -Eq '^#{2,3}[[:space:]]+(High|Medium|Low)([[:space:]]|$)' "$review"; then
+            echo "::error::OpenCode review reported findings; fix all findings before merging."
+            cat "$review"
+            exit 1
+          fi
+          if ! grep -Eq '^[[:space:]]*No findings\.?[[:space:]]*$' "$review"; then
+            echo "::error::OpenCode review verdict is not recognized as clean."
+            cat "$review"
+            exit 1
+          fi
+          echo "OpenCode review is clean."

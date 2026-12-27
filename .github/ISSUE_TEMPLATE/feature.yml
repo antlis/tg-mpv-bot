@@ -1,0 +1,52 @@
+name: Feature, improvement or research
+description: Request new behavior, an improvement or a research task
+title: ""
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use the software-factory format documented in `CLAUDE.md`.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is wrong or missing? Include current behavior and scope.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance criteria
+      description: Observable results that make this done. Use a checklist.
+      placeholder: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: affected_surface
+    attributes:
+      label: Affected surface
+      description: Modules, handlers, keyboards, config, docs or packaging touched.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints
+      description: Safety and scope limits. Fixture-only tests with mocked mpv/IPC and Telegram, no real tokens or network calls, nothing blocking the asyncio event loop.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      description: Tests, fixtures, manual checks or measurements expected.
+    validations:
+      required: true
+  - type: input
+    id: references
+    attributes:
+      label: References
+      description: Related issues, docs or design links (optional).
+    validations:
+      required: false
