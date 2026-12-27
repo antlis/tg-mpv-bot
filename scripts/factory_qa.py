@@ -76,15 +76,15 @@ def parse_acceptance_criteria(body: str) -> list[dict]:
     return criteria
 
 
-def required_checks(repo: str, base: str) -> list[str]:
+def required_checks(repo: str, base: str) -> tuple[list[str], str]:
     try:
         res = gh_json(f"repos/{repo}/branches/{base}/protection/required_status_checks")
         contexts = res.get("contexts") or []
         if contexts:
-            return contexts
-    except Exception:
-        pass
-    return list(DEFAULT_REQUIRED)
+            return contexts, "branch protection"
+    except Exception as exc:
+        return list(DEFAULT_REQUIRED), f"branch protection lookup failed: {exc}"
+    return list(DEFAULT_REQUIRED), "default fallback (no branch protection contexts)"
 
 
 def _bucket(checks: list[dict], name: str) -> str | None:
@@ -100,7 +100,8 @@ def _bucket(checks: list[dict], name: str) -> str | None:
 
 
 def evaluate_qa(pr: dict, review: dict, checks: list[dict], required: list[str],
-                issue: dict | None = None, repo: str = "") -> dict:
+                issue: dict | None = None, repo: str = "",
+                required_source: str | None = None) -> dict:
     gates = []
     blockers = []
     head = pr.get("headRefOid")
@@ -128,6 +129,12 @@ def evaluate_qa(pr: dict, review: dict, checks: list[dict], required: list[str],
     else:
         gate("OpenCode review", "fail", f"review verdict: {review_verdict}", review_link)
 
+    if required_source is not None:
+        if required_source.startswith("branch protection lookup failed"):
+            gate("Required checks", "pending", required_source)
+        else:
+            gate("Required checks", "pass", required_source)
+
     for name in required:
         bucket = _bucket(checks, name)
         entry = next((c for c in checks if c.get("name") == name), None)
@@ -145,7 +152,7 @@ def evaluate_qa(pr: dict, review: dict, checks: list[dict], required: list[str],
     merge_state = pr.get("mergeStateStatus")
     if mergeable == "CONFLICTING" or merge_state == "DIRTY":
         gate("Mergeability", "fail", f"{mergeable or 'UNKNOWN'} ({merge_state or 'UNKNOWN'})")
-    elif mergeable == "UNKNOWN":
+    elif mergeable in (None, "UNKNOWN") or merge_state in (None, "UNKNOWN"):
         gate("Mergeability", "pending", "GitHub is still computing mergeability")
     elif merge_state in ("BLOCKED",):
         gate("Mergeability", "fail", f"{mergeable or 'UNKNOWN'} ({merge_state})")
@@ -229,9 +236,10 @@ def collect(repo: str, pr: int, issue_override: int | None = None) -> dict:
     issue = None
     if issue_num:
         issue = gh_json("issue", "view", str(issue_num), "--repo", repo, "--json", "number,title,body,url,state")
-    required = required_checks(repo, pr_obj.get("baseRefName") or "master")
-    report = evaluate_qa(pr_obj, review, checks, required, issue, repo)
+    required, required_source = required_checks(repo, pr_obj.get("baseRefName") or "master")
+    report = evaluate_qa(pr_obj, review, checks, required, issue, repo, required_source)
     report["required_checks"] = required
+    report["required_source"] = required_source
     return report
 
 

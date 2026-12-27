@@ -89,6 +89,31 @@ class EvaluateTests(unittest.TestCase):
                                 REQUIRED, ISSUE, "o/r")
         self.assertEqual(report["verdict"], "failed")
 
+    def test_unknown_or_missing_mergeability_is_pending(self):
+        for mergeable, merge_state in ((None, None), ("UNKNOWN", "UNKNOWN")):
+            report = qa.evaluate_qa(
+                pr(mergeable=mergeable, merge_state=merge_state), REVIEW, CHECKS,
+                REQUIRED, ISSUE, "o/r",
+            )
+            self.assertEqual(report["verdict"], "pending")
+
+    def test_required_check_lookup_failure_is_pending(self):
+        report = qa.evaluate_qa(
+            pr(), REVIEW, CHECKS, REQUIRED, ISSUE, "o/r",
+            required_source="branch protection lookup failed: HTTP 403",
+        )
+        self.assertEqual(report["verdict"], "pending")
+        self.assertTrue(any("Required checks" in b for b in report["blockers"]))
+
+    def test_default_required_checks_fallback_is_surfaced(self):
+        report = qa.evaluate_qa(
+            pr(), REVIEW, CHECKS, REQUIRED, ISSUE, "o/r",
+            required_source="default fallback (no branch protection contexts)",
+        )
+        self.assertEqual(report["verdict"], "passed")
+        gate = next(g for g in report["gates"] if g["name"] == "Required checks")
+        self.assertIn("default fallback", gate["detail"])
+
     def test_draft_pending(self):
         report = qa.evaluate_qa(pr(is_draft=True), REVIEW, CHECKS, REQUIRED, ISSUE, "o/r")
         self.assertEqual(report["verdict"], "pending")

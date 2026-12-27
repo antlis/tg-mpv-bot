@@ -134,11 +134,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" --paginate > "$RUNNER_TEMP/review/comments.json"
           jq -s 'add // []' "$RUNNER_TEMP/review/comments.json" > "$RUNNER_TEMP/review/all-comments.json"
           mapfile -t review_ids < <(jq -r --arg login 'github-actions[bot]' --arg marker "$REVIEW_MARKER" '
-            map(select(.user.login == $login and (
-              (.body | contains($marker))
-              or ((.body | contains("<!-- ui-e2e-media -->") | not)
-                  and (.body | test("^## (High|Medium|Low)(\\s|$)|^No findings(\\.|$)")))
-            )))
+            map(select(.user.login == $login and (.body | contains($marker))))
             | sort_by(.created_at)
             | reverse
             | .[].id
