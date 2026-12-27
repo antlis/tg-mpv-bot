@@ -1500,7 +1500,7 @@ async def cb_media_play(query: CallbackQuery) -> None:
         await query.answer("Playlist no longer available", show_alert=True)
         return
     pl = pls[idx]
-    await query.answer(f"▶ {pl.display}")
+    await query.answer(f"▶ {pl.display[:60]}")
     _remember_chat(query.message)
     await asyncio.to_thread(player.play, get_settings(), pl.path)
     meta, poster = await _meta_and_poster(pl)
