@@ -163,7 +163,38 @@ async def test_resolve_caches_positive_and_negative(tmp_path, monkeypatch):
     assert await metadata.resolve(s, miss) is None
     assert len(calls) == miss_calls  # negative result is cached
     doc = json.loads((tmp_path / "state" / "metadata_cache.json").read_text())
-    assert doc[str(miss.path)] is None
+    assert doc[str(miss.path)]["meta"] is None
+
+
+async def test_resolve_rechecks_changed_playlist(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake_search(kind, title, year, api_key):
+        calls.append(kind)
+        if kind == "movie":
+            return [_movie()]
+        return [
+            metadata.MediaMeta(
+                kind="tv",
+                title="Inception",
+                year=2010,
+                overview="Now a series.",
+                poster_url="https://image.tmdb.org/t/p/w500/tv.jpg",
+            )
+        ]
+
+    monkeypatch.setattr(metadata, "_tmdb_search", fake_search)
+    s = _settings(tmp_path)
+    pl = _playlist(tmp_path, "Inception", ["film.mkv"])
+    first = await metadata.resolve(s, pl)
+    assert first.kind == "movie"
+    assert calls == ["movie"]
+
+    # Adding an episode changes the playlist's fingerprint and classification.
+    pl.path.write_text(f"{pl.path.parent / 'film.mkv'}\n{pl.path.parent / 'ep2.mkv'}\n")
+    second = await metadata.resolve(s, pl)
+    assert second.kind == "tv"
+    assert calls == ["movie", "tv"]
 
 
 async def test_resolve_tv_season_and_fallback(tmp_path, monkeypatch):

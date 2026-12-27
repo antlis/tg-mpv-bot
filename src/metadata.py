@@ -8,6 +8,7 @@ metadata network requests happen and callers keep their existing text UI.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 TMDB_API_BASE = "https://api.themoviedb.org/3"
 TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
 TMDB_TIMEOUT = 5.0
+MAX_POSTER_BYTES = 5 * 1024 * 1024
 
 _SEASON_RE = re.compile(
     r"\b(?:season\s*0*(\d{1,2})|s0*(\d{1,2})(?:e0*\d{1,3})?)\b", re.I
@@ -216,10 +218,21 @@ def _meta_from_dict(raw: object) -> MediaMeta | None:
     )
 
 
-def _cache_lookup(cache: dict, key: str) -> object:
-    if key not in cache:
+def _playlist_fingerprint(path: Path) -> str | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return f"{st.st_mtime_ns}:{st.st_size}"
+
+
+def _cache_lookup(cache: dict, key: str, fingerprint: str) -> object:
+    entry = cache.get(key)
+    if not isinstance(entry, dict) or entry.get("fingerprint") != fingerprint:
         return _MISSING
-    raw = cache[key]
+    if "meta" not in entry:
+        return _MISSING
+    raw = entry["meta"]
     if raw is None:
         return None  # cached negative result
     meta = _meta_from_dict(raw)
@@ -248,8 +261,16 @@ async def _get_bytes(url: str) -> bytes | None:
                 if resp.status != 200:
                     logger.warning("Poster download failed (HTTP %s)", resp.status)
                     return None
-                data = await resp.read()
-                return data or None
+                if resp.content_length and resp.content_length > MAX_POSTER_BYTES:
+                    logger.warning("Poster too large (%s bytes)", resp.content_length)
+                    return None
+                data = bytearray()
+                async for chunk in resp.content.iter_chunked(65536):
+                    if len(data) + len(chunk) > MAX_POSTER_BYTES:
+                        logger.warning("Poster too large (over %s bytes)", MAX_POSTER_BYTES)
+                        return None
+                    data.extend(chunk)
+                return bytes(data) or None
     except Exception as exc:  # noqa: BLE001 — metadata is decorative, never fatal
         logger.warning("Poster download failed: %s", exc)
         return None
@@ -272,14 +293,17 @@ async def resolve(settings, playlist: Playlist) -> MediaMeta | None:
     """Resolve (and cache) metadata for one local playlist, best-effort."""
     if not settings.tmdb_api_key or playlist.category.lower() == "tutorials":
         return None
+    fingerprint = await asyncio.to_thread(_playlist_fingerprint, playlist.path)
+    if fingerprint is None:
+        return None
     cache_file = _cache_path(settings.state_file)
-    cache = _load_cache(cache_file)
+    cache = await asyncio.to_thread(_load_cache, cache_file)
     key = str(playlist.path)
-    cached = _cache_lookup(cache, key)
+    cached = _cache_lookup(cache, key, fingerprint)
     if cached is not _MISSING:
         return cached  # MediaMeta or cached None (negative result)
 
-    kind = playlist_kind(playlist.path)
+    kind = await asyncio.to_thread(playlist_kind, playlist.path)
     if kind is None:
         return None
     title, year, season = parse_playlist_name(playlist.name)
@@ -302,12 +326,12 @@ async def resolve(settings, playlist: Playlist) -> MediaMeta | None:
                 poster_url=meta.poster_url,
                 season=season,
             )
-        cache[key] = _meta_to_dict(meta)
-        _save_cache(cache_file, cache)
+        cache[key] = {"fingerprint": fingerprint, "meta": _meta_to_dict(meta)}
+        await asyncio.to_thread(_save_cache, cache_file, cache)
         return meta
 
-    cache[key] = None  # definitive miss; cache it so we don't re-query
-    _save_cache(cache_file, cache)
+    cache[key] = {"fingerprint": fingerprint, "meta": None}
+    await asyncio.to_thread(_save_cache, cache_file, cache)
     return None
 
 
@@ -317,19 +341,29 @@ async def poster_file(settings, playlist: Playlist, meta: MediaMeta) -> Path | N
         return None
     digest = hashlib.sha1(meta.poster_url.encode()).hexdigest()
     dest = _poster_cache_dir(settings.state_file) / f"{digest}.jpg"
-    try:
-        if dest.is_file() and dest.stat().st_size > 0:
-            return dest
-    except OSError:
-        pass
+
+    def cached() -> bool:
+        try:
+            return dest.is_file() and dest.stat().st_size > 0
+        except OSError:
+            return False
+
+    if await asyncio.to_thread(cached):
+        return dest
     data = await _get_bytes(meta.poster_url)
     if not data:
         return None
-    try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
-    except OSError as exc:
-        logger.warning("Could not cache poster %s: %s", dest, exc)
+
+    def write_poster() -> bool:
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            return True
+        except OSError as exc:
+            logger.warning("Could not cache poster %s: %s", dest, exc)
+            return False
+
+    if not await asyncio.to_thread(write_poster):
         return None
     return dest
 
