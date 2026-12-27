@@ -40,19 +40,28 @@ def api_json(path: str):
     return json.loads(gh("api", path))
 
 
+def _no_findings_section(section: str) -> bool:
+    return bool(re.fullmatch(r"(?is)\s*No findings\.?\s*", section))
+
+
 def parse_verdict(body: str) -> str:
     """Classify the sticky review comment body."""
-    parts = re.split(r"(?mi)^#{2,3}\s+(?:High|Medium|Low)\b[^\n]*\n?", body)
+    kept = []
+    for line in body.splitlines():
+        if re.fullmatch(r"\s*<!--.*?-->\s*", line):
+            continue
+        if re.fullmatch(r"\s*Updated: .*\[run\]\([^)]*\)\s*", line):
+            continue
+        if re.fullmatch(r"\s*\[run\]\([^)]*\)\s*", line):
+            continue
+        kept.append(line)
+    text = "\n".join(kept).strip("\n")
+    parts = re.split(r"(?mi)^#{2,3}\s+(?:High|Medium|Low)\b[^\n]*\n?", text)
     if len(parts) > 1:
-        for section in parts[1:]:
-            if section.strip() and not re.fullmatch(
-                r"(?is)\s*No findings\.?\s*", section
-            ):
-                return "findings"
-        return "clean"
-    if re.search(r"(?mi)^\s*No findings\.?\s*$", body):
-        return "clean"
-    return "unknown"
+        if parts[0].strip():
+            return "findings"
+        return "clean" if all(_no_findings_section(s) for s in parts[1:]) else "findings"
+    return "clean" if _no_findings_section(text) else "unknown"
 
 
 def extract_run_id(body: str) -> int | None:
