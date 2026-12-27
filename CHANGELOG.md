@@ -3,6 +3,14 @@
 Notable changes to **tg-mpv-bot**. Format based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+### Added
+- **Movie/show/cartoon posters and descriptions** (optional `TMDB_API_KEY`): `/library` cards show a
+  poster, title/year and overview; playing a matched item puts the poster above the transport controls
+  in the photo now-playing panel, with `/info` and panel refreshes editing it in place. Metadata and
+  posters are cached in the state directory; without a key or on lookup failure the old text flow is
+  unchanged.
+
 ## [1.16.0] — 2026-12-04
 ### Added
 - **GTA radio.** 165 in-game stations from [gtamusic.fun](https://gtamusic.fun), grouped per game

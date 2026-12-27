@@ -1,0 +1,290 @@
+"""Tests for metadata cards and photo vs text now-playing panels in commands."""
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from src import commands, metadata
+from src.config import get_settings
+from src.playlists import Playlist
+
+
+@pytest.fixture
+def settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOT_TOKEN", "t")
+    monkeypatch.setenv("STATE_FILE", str(tmp_path / "state" / "state.json"))
+    monkeypatch.setenv("TMDB_API_KEY", "test-key")
+    monkeypatch.setenv("PLAYLIST_DIRS", str(tmp_path / "movie" / "playlists"))
+    get_settings.cache_clear()
+    yield get_settings()
+    get_settings.cache_clear()
+
+
+class FakeMessage:
+    def __init__(self, *, photo=None):
+        self.photo = photo
+        self.chat = SimpleNamespace(id=123)
+        self.answer = AsyncMock()
+        self.reply = AsyncMock()
+        self.reply_photo = AsyncMock()
+        self.edit_text = AsyncMock()
+        self.edit_media = AsyncMock()
+        self.edit_caption = AsyncMock()
+        self.delete = AsyncMock()
+
+
+class FakeQuery:
+    def __init__(self, data, message):
+        self.data = data
+        self.message = message
+        self.answer = AsyncMock()
+
+
+def _meta():
+    return metadata.MediaMeta(
+        kind="movie",
+        title="Inception",
+        year=2010,
+        overview="A thief enters dreams to plant an idea.",
+        poster_url="https://image.tmdb.org/t/p/w500/inc.jpg",
+    )
+
+
+def _playlist(tmp_path):
+    path = tmp_path / "movie" / "playlists" / "Inception 2010.m3u"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("/videos/inception.mkv\n")
+    return Playlist(name="Inception 2010", category="movie", path=path)
+
+
+def test_card_and_panel_captions_include_metadata_and_truncate():
+    meta = _meta()
+    card = commands._card_caption(meta)
+    assert "🎬 Inception (2010)" in card
+    assert meta.overview in card
+
+    status = "🎬 Inception\n▶ playing 1:00 / 2:00"
+    panel = commands._panel_caption(status, meta, replace_title=True)
+    assert panel.startswith("🎬 Inception (2010)\n▶ playing 1:00 / 2:00")
+    assert meta.overview in panel
+
+    tv = metadata.MediaMeta(
+        kind="tv", title="Deadwood", year=2004, overview="Western.", poster_url="u"
+    )
+    tv_panel = commands._panel_caption("🎬 Episode\n▶ playing", tv, replace_title=True)
+    assert tv_panel.splitlines()[:3] == ["🎬 Episode", "📺 Deadwood (2004)", "▶ playing"]
+
+    long_meta = metadata.MediaMeta(
+        kind="movie", title="Long", year=None, overview="word " * 500, poster_url="u"
+    )
+    assert len(commands._card_caption(long_meta)) <= commands._CAPTION_MAX
+    assert len(commands._panel_caption("base", long_meta)) <= commands._CAPTION_MAX
+
+
+async def test_reply_playing_uses_photo_with_metadata_and_text_without(
+    tmp_path, settings, monkeypatch
+):
+    pl = _playlist(tmp_path)
+    poster = tmp_path / "poster.jpg"
+    poster.write_bytes(b"jpg")
+    monkeypatch.setattr(commands, "panel_markup", AsyncMock(return_value="kb"))
+    monkeypatch.setattr(
+        commands, "_meta_and_poster", AsyncMock(return_value=(_meta(), poster))
+    )
+
+    photo_msg = FakeMessage()
+    await commands._reply_playing(photo_msg, "▶ Playing: Inception", pl=pl)
+    photo_msg.reply_photo.assert_awaited_once()
+    kwargs = photo_msg.reply_photo.await_args.kwargs
+    assert kwargs["caption"].startswith("▶ Playing: Inception\n🎬 Inception (2010)")
+    assert kwargs["reply_markup"] == "kb"
+    photo_msg.reply.assert_not_awaited()
+
+    monkeypatch.setattr(commands, "_meta_and_poster", AsyncMock(return_value=(None, None)))
+    text_msg = FakeMessage()
+    await commands._reply_playing(text_msg, "▶ Playing: Inception", pl=pl)
+    text_msg.reply.assert_awaited_once()
+    text_msg.reply_photo.assert_not_awaited()
+
+
+async def test_send_panel_photo_new_and_in_place_edit(tmp_path, settings, monkeypatch):
+    pl = _playlist(tmp_path)
+    poster = tmp_path / "poster.jpg"
+    poster.write_bytes(b"jpg")
+    monkeypatch.setattr(commands, "_current_playlist", AsyncMock(return_value=pl))
+    monkeypatch.setattr(
+        commands, "_meta_and_poster", AsyncMock(return_value=(_meta(), poster))
+    )
+    monkeypatch.setattr(
+        commands,
+        "_ipc",
+        AsyncMock(return_value=(("🎬 Inception\n▶ playing 1:00 / 2:00", False, "/v.mp4"), None)),
+    )
+
+    new_msg = FakeMessage()
+    await commands._send_panel(new_msg, edit=False)
+    new_msg.reply_photo.assert_awaited_once()
+    caption = new_msg.reply_photo.await_args.kwargs["caption"]
+    assert "🎬 Inception (2010)" in caption
+    assert "A thief enters dreams" in caption
+    new_msg.reply.assert_not_awaited()
+
+    photo_msg = FakeMessage(photo=[object()])
+    await commands._send_panel(photo_msg, edit=True)
+    photo_msg.edit_media.assert_awaited_once()
+    photo_msg.edit_caption.assert_not_awaited()
+    photo_msg.edit_text.assert_not_awaited()
+
+    text_msg = FakeMessage()
+    await commands._send_panel(text_msg, edit=True)
+    text_msg.edit_text.assert_awaited_once()
+    edited = text_msg.edit_text.await_args.args[0]
+    assert "🎬 Inception (2010)" in edited
+    assert "A thief enters dreams" in edited
+    text_msg.edit_caption.assert_not_awaited()
+
+
+async def test_send_panel_replaces_photo_when_metadata_disappears(
+    tmp_path, settings, monkeypatch
+):
+    pl = _playlist(tmp_path)
+    monkeypatch.setattr(commands, "_current_playlist", AsyncMock(return_value=pl))
+    monkeypatch.setattr(commands, "_meta_and_poster", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(
+        commands,
+        "_ipc",
+        AsyncMock(return_value=(("▶ playing", False, "/v.mp4"), None)),
+    )
+    msg = FakeMessage(photo=[object()])
+    await commands._send_panel(msg, edit=True)
+    msg.answer.assert_awaited_once()
+    msg.delete.assert_awaited_once()
+    msg.edit_media.assert_not_awaited()
+    msg.edit_caption.assert_not_awaited()
+    msg.edit_text.assert_not_awaited()
+
+
+async def test_cb_media_play_resolves_token_after_library_rescan(
+    tmp_path, settings, monkeypatch
+):
+    pl = _playlist(tmp_path)
+    other = Playlist(name="Other", category="movie", path=tmp_path / "other.m3u")
+    plays = []
+    monkeypatch.setattr(commands, "_all_playlists", lambda: [other, pl])
+    monkeypatch.setattr(
+        commands, "_meta_and_poster", AsyncMock(return_value=(None, None))
+    )
+    monkeypatch.setattr(commands, "panel_markup", AsyncMock(return_value="kb"))
+    monkeypatch.setattr(commands.player, "play", lambda *a, **k: plays.append(a))
+    msg = FakeMessage()
+    query = FakeQuery(f"mplay:{metadata.playlist_token(pl.path)}", msg)
+
+    await commands.cb_media_play(query)
+    assert len(plays) == 1
+    assert plays[0][1] == pl.path  # the original playlist, not whichever is at that index
+    msg.reply.assert_awaited_once()
+
+
+async def test_cb_media_play_rejects_malformed_callback(monkeypatch):
+    plays = []
+    monkeypatch.setattr(commands.player, "play", lambda *a, **k: plays.append(a))
+    msg = FakeMessage()
+    query = FakeQuery("mplay:bad", msg)
+    await commands.cb_media_play(query)
+    assert plays == []
+    query.answer.assert_awaited_once()
+    assert query.answer.await_args.kwargs.get("show_alert") is True
+
+
+async def test_send_panel_falls_back_to_text_without_metadata(
+    tmp_path, settings, monkeypatch
+):
+    pl = _playlist(tmp_path)
+    monkeypatch.setattr(commands, "_current_playlist", AsyncMock(return_value=pl))
+    monkeypatch.setattr(commands, "_meta_and_poster", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(
+        commands,
+        "_ipc",
+        AsyncMock(return_value=(("🎬 Inception\n▶ playing", False, "/v.mp4"), None)),
+    )
+    msg = FakeMessage()
+    await commands._send_panel(msg, edit=False)
+    msg.reply.assert_awaited_once()
+    msg.reply_photo.assert_not_awaited()
+
+
+async def test_cb_play_opens_media_card_instead_of_playing(
+    tmp_path, settings, monkeypatch
+):
+    pl = _playlist(tmp_path)
+    poster = tmp_path / "poster.jpg"
+    poster.write_bytes(b"jpg")
+    plays = []
+    monkeypatch.setattr(commands, "_all_playlists", lambda: [pl])
+    monkeypatch.setattr(
+        commands, "_meta_and_poster", AsyncMock(return_value=(_meta(), poster))
+    )
+    monkeypatch.setattr(commands.player, "play", lambda *a, **k: plays.append(a))
+    msg = FakeMessage()
+    query = FakeQuery("pl:0", msg)
+
+    await commands.cb_play(query)
+    assert plays == []
+    msg.reply_photo.assert_awaited_once()
+    kw = msg.reply_photo.await_args.kwargs
+    assert "Inception (2010)" in kw["caption"]
+    buttons = [b for row in kw["reply_markup"].inline_keyboard for b in row]
+    token = metadata.playlist_token(pl.path)
+    assert [(b.text, b.callback_data) for b in buttons] == [
+        ("▶ Play", f"mplay:{token}"),
+        ("← Back", "mback"),
+    ]
+
+
+async def test_cb_play_falls_back_to_immediate_play(tmp_path, settings, monkeypatch):
+    pl = _playlist(tmp_path)
+    plays = []
+    monkeypatch.setattr(commands, "_all_playlists", lambda: [pl])
+    monkeypatch.setattr(commands, "_meta_and_poster", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(commands, "panel_markup", AsyncMock(return_value="kb"))
+    monkeypatch.setattr(commands.player, "play", lambda *a, **k: plays.append(a))
+    msg = FakeMessage()
+    query = FakeQuery("pl:0", msg)
+
+    await commands.cb_play(query)
+    assert len(plays) == 1
+    msg.reply.assert_awaited_once()
+    msg.reply_photo.assert_not_awaited()
+
+
+async def test_cb_media_play_edits_card_into_photo_panel(
+    tmp_path, settings, monkeypatch
+):
+    pl = _playlist(tmp_path)
+    poster = tmp_path / "poster.jpg"
+    poster.write_bytes(b"jpg")
+    plays = []
+    monkeypatch.setattr(commands, "_all_playlists", lambda: [pl])
+    monkeypatch.setattr(
+        commands, "_meta_and_poster", AsyncMock(return_value=(_meta(), poster))
+    )
+    monkeypatch.setattr(commands, "panel_markup", AsyncMock(return_value="kb"))
+    monkeypatch.setattr(commands.player, "play", lambda *a, **k: plays.append(a))
+    msg = FakeMessage(photo=[object()])
+    query = FakeQuery(f"mplay:{metadata.playlist_token(pl.path)}", msg)
+
+    await commands.cb_media_play(query)
+    assert len(plays) == 1
+    msg.edit_caption.assert_awaited_once()
+    kw = msg.edit_caption.await_args.kwargs
+    assert kw["caption"].startswith("▶ Playing: Inception 2010\n🎬 Inception (2010)")
+    assert kw["reply_markup"] == "kb"
+    msg.reply_photo.assert_not_awaited()
+
+
+async def test_cb_media_back_deletes_card(tmp_path, settings):
+    msg = FakeMessage()
+    query = FakeQuery("mback", msg)
+    await commands.cb_media_back(query)
+    msg.delete.assert_awaited_once()
+    query.answer.assert_awaited_once()

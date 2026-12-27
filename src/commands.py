@@ -27,9 +27,16 @@ from aiogram import F, Router
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
-from aiogram.types import CallbackQuery, ForceReply, FSInputFile, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    ForceReply,
+    FSInputFile,
+    InlineKeyboardMarkup,
+    InputMediaPhoto,
+    Message,
+)
 
-from . import download, generate, keyboards, player, playlists, recorder, state
+from . import download, generate, keyboards, metadata, player, playlists, recorder, state
 from .config import get_settings
 from .gta_radio import GTA_STATIONS, all_stations, station_art_url
 from .keyboards import (
@@ -42,6 +49,7 @@ from .keyboards import (
     has_subcategories,
     history_keyboard,
     listing_keyboard,
+    media_card_keyboard,
     now_playing_keyboard,
     page_count,
     playlists_keyboard,
@@ -565,7 +573,9 @@ async def cmd_random(message: Message, command: CommandObject) -> None:
     pl = random.choice(pool)
     _remember_chat(message)
     await asyncio.to_thread(player.play, get_settings(), pl.path)
-    await _reply_playing(message, f"🎲 Random pick: {pl.display}  ({pl.category})")
+    await _reply_playing(
+        message, f"🎲 Random pick: {pl.display}  ({pl.category})", pl=pl
+    )
 
 
 @router.message(Command("night"))
@@ -962,25 +972,153 @@ def _status_text(client: MpvClient) -> str:
     return "\n".join(parts)
 
 
-def _panel_state(client: MpvClient) -> tuple[str, bool | None]:
-    """Status text plus the current pause state (for the toggle button label)."""
-    return _status_text(client), client._safe_get("pause")
+def _panel_state(client: MpvClient) -> tuple[str, bool | None, str | None]:
+    """Status text, current pause state, and mpv's current media path."""
+    return _status_text(client), client._safe_get("pause"), client._safe_get("path")
+
+
+_OVERVIEW_MAX = 320
+_CAPTION_MAX = 1024
+
+
+def _meta_heading(meta: metadata.MediaMeta) -> str:
+    icon = "🎬" if meta.kind == "movie" else "📺"
+    return f"{icon} {meta.heading}"
+
+
+def _short_text(value: str, limit: int = _OVERVIEW_MAX) -> str:
+    text = " ".join(value.split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].rstrip(" ,.;:")
+    return f"{cut}…" if cut else text[:limit] + "…"
+
+
+def _card_caption(meta: metadata.MediaMeta) -> str:
+    caption = _meta_heading(meta)
+    overview = _short_text(meta.overview, 500)
+    if overview:
+        caption += "\n\n" + overview
+    return caption if len(caption) <= _CAPTION_MAX else caption[: _CAPTION_MAX - 1] + "…"
+
+
+def _panel_caption(
+    base: str, meta: metadata.MediaMeta, *, replace_title: bool = False
+) -> str:
+    heading = _meta_heading(meta)
+    lines = base.splitlines() or [heading]
+    if replace_title and meta.kind == "movie":
+        lines[0] = heading
+    else:
+        lines.insert(1 if len(lines) > 1 else len(lines), heading)
+    caption = "\n".join(lines).rstrip()
+    overview = _short_text(meta.overview)
+    if overview:
+        caption += "\n\n" + overview
+    if len(caption) > _CAPTION_MAX:
+        caption = caption[: _CAPTION_MAX - 1].rstrip() + "…"
+    return caption
+
+
+async def _meta_and_poster(
+    pl: playlists.Playlist | None,
+) -> tuple[metadata.MediaMeta | None, Path | None]:
+    if pl is None:
+        return None, None
+    settings = get_settings()
+    meta = await metadata.resolve(settings, pl)
+    if meta is None:
+        return None, None
+    return meta, await metadata.poster_file(settings, pl, meta)
+
+
+def _playlist_from_m3u(path: Path) -> playlists.Playlist:
+    """Rebuild the Playlist fields from a standard `<category>/playlists/...` path."""
+    parent = path.parent
+    subcategory = None
+    if parent.name == "playlists":
+        category = parent.parent.name
+    elif parent.parent.name == "playlists":
+        category, subcategory = parent.parent.parent.name, parent.name
+    else:
+        category = parent.name
+    return playlists.Playlist(
+        name=path.stem, category=category, path=path, subcategory=subcategory
+    )
+
+
+def _playlist_for_path(path: Path) -> playlists.Playlist | None:
+    try:
+        target = path.resolve()
+    except OSError:
+        target = path
+    for pl in _all_playlists():
+        try:
+            if pl.path.resolve() == target:
+                return pl
+        except OSError:
+            if pl.path == path:
+                return pl
+    return _playlist_from_m3u(path) if path.is_file() else None
+
+
+async def _current_playlist(media_path: str | None) -> playlists.Playlist | None:
+    if not media_path:
+        return None
+    def find() -> playlists.Playlist | None:
+        # The newest history target is the playlist just launched; checking it
+        # first avoids reading every .m3u (the media disk spins down).
+        history = state.history(get_settings().state_file)
+        if history and not history[0].is_url:
+            target = Path(history[0].target)
+            if target.suffix.lower() == ".m3u" and target.is_file():
+                pl = _playlist_from_m3u(target)
+                if metadata.playlist_for_media([pl], media_path) is not None:
+                    return pl
+        return metadata.playlist_for_media(_all_playlists(), media_path)
+    return await asyncio.to_thread(find)
 
 
 async def _send_panel(message: Message, *, edit: bool = False) -> None:
     """Render the now-playing panel (status text + transport buttons)."""
     state, err = await _ipc(_panel_state)
-    body, paused = (state[0], state[1]) if state else (err, None)
+    body, paused, media_path = state if state else (err, None, None)
     kb = now_playing_keyboard(
         paused, recording=_is_recording(), upload=get_settings().enable_upload
     )
+    meta, poster = await _meta_and_poster(await _current_playlist(media_path))
+    caption = _panel_caption(body, meta, replace_title=True) if meta else body
     if edit:
+        if getattr(message, "photo", None):
+            if meta is not None and poster is not None:
+                try:
+                    await message.edit_media(
+                        InputMediaPhoto(media=FSInputFile(poster), caption=caption),
+                        reply_markup=kb,
+                    )
+                except TelegramBadRequest:
+                    pass  # unchanged/unsupported media edit — keep the panel usable
+            else:
+                # A photo panel cannot become text in place; replace the message so
+                # playback without metadata never shows the previous film's poster.
+                try:
+                    await message.answer(caption, reply_markup=kb)
+                    await message.delete()
+                except TelegramBadRequest:
+                    pass
+        else:
+            try:
+                await message.edit_text(caption, reply_markup=kb)
+            except TelegramBadRequest:
+                pass  # "message is not modified" when nothing changed — ignore
+        return
+    if meta is not None and poster is not None:
         try:
-            await message.edit_text(body, reply_markup=kb)
+            await message.reply_photo(FSInputFile(poster), caption=caption, reply_markup=kb)
+            return
         except TelegramBadRequest:
-            pass  # "message is not modified" when nothing changed — ignore
-    else:
-        await message.reply(body, reply_markup=kb)
+            pass  # bad/oversized poster — fall back to text
+    await message.reply(body, reply_markup=kb)
 
 
 @router.message(Command("info", "status", "panel"))
@@ -1004,9 +1142,23 @@ async def panel_markup() -> InlineKeyboardMarkup:
     )
 
 
-async def _reply_playing(message: Message, text: str) -> None:
-    """Reply with ``text`` plus the transport panel."""
-    await message.reply(text, reply_markup=await panel_markup())
+async def _reply_playing(
+    message: Message, text: str, *, pl: playlists.Playlist | None = None
+) -> None:
+    """Reply with ``text`` plus the transport panel (poster photo if known)."""
+    meta, poster = await _meta_and_poster(pl)
+    kb = await panel_markup()
+    if meta is not None and poster is not None:
+        try:
+            await message.reply_photo(
+                FSInputFile(poster),
+                caption=_panel_caption(text, meta),
+                reply_markup=kb,
+            )
+            return
+        except TelegramBadRequest:
+            pass  # bad/oversized poster — fall back to text
+    await message.reply(text, reply_markup=kb)
 
 
 async def _edit_playing(message: Message, text: str) -> None:
@@ -1323,18 +1475,92 @@ async def cb_subcategory(query: CallbackQuery) -> None:
     await query.answer()
 
 
+def _callback_index(data: str, prefix: str) -> int | None:
+    raw = data[len(prefix) :]
+    return int(raw) if raw.isdigit() else None
+
+
 @router.callback_query(F.data.startswith("pl:"))
 async def cb_play(query: CallbackQuery) -> None:
-    idx = int(query.data[len("pl:") :])
+    idx = _callback_index(query.data, "pl:")
+    if idx is None:
+        await query.answer("Invalid button", show_alert=True)
+        return
     pls = await asyncio.to_thread(_all_playlists)
     if not (0 <= idx < len(pls)):
         await query.answer("Playlist no longer available", show_alert=True)
         return
     pl = pls[idx]
+    await query.answer()  # ack before metadata HTTP/poster I/O
+    meta, poster = await _meta_and_poster(pl)
+    if (
+        meta is not None
+        and poster is not None
+        and await _send_media_card(query, metadata.playlist_token(pl.path), meta, poster)
+    ):
+        return
     _remember_chat(query.message)
     await asyncio.to_thread(player.play, get_settings(), pl.path)
-    await query.answer(f"▶ {pl.display}")
-    await _reply_playing(query.message, f"▶ Playing: {pl.display}")
+    await _reply_playing(query.message, f"▶ Playing: {pl.display}", pl=pl)
+
+
+async def _send_media_card(
+    query: CallbackQuery, token: str, meta: metadata.MediaMeta, poster: Path
+) -> bool:
+    """Send the photo card for a matched movie/show; False if Telegram refuses it."""
+    try:
+        await query.message.reply_photo(
+            FSInputFile(poster),
+            caption=_card_caption(meta),
+            reply_markup=media_card_keyboard(token),
+        )
+        return True
+    except TelegramBadRequest:
+        return False
+
+
+@router.callback_query(F.data.startswith("mplay:"))
+async def cb_media_play(query: CallbackQuery) -> None:
+    token = query.data[len("mplay:") :]
+    if not re.fullmatch(r"[0-9a-f]{16}", token):
+        await query.answer("Invalid button", show_alert=True)
+        return
+    pls = await asyncio.to_thread(_all_playlists)
+    pl = next((p for p in pls if metadata.playlist_token(p.path) == token), None)
+    if pl is None:
+        await query.answer("Playlist no longer available", show_alert=True)
+        return
+    await query.answer(f"▶ {pl.display[:60]}")
+    _remember_chat(query.message)
+    await asyncio.to_thread(player.play, get_settings(), pl.path)
+    meta, poster = await _meta_and_poster(pl)
+    kb = await panel_markup()
+    base = f"▶ Playing: {pl.display}"
+    caption = _panel_caption(base, meta) if meta else base
+    if getattr(query.message, "photo", None):
+        try:
+            await query.message.edit_caption(caption=caption, reply_markup=kb)
+            return
+        except TelegramBadRequest:
+            pass
+    if meta is not None and poster is not None:
+        try:
+            await query.message.reply_photo(
+                FSInputFile(poster), caption=caption, reply_markup=kb
+            )
+            return
+        except TelegramBadRequest:
+            pass
+    await query.message.reply(base, reply_markup=kb)
+
+
+@router.callback_query(F.data == "mback")
+async def cb_media_back(query: CallbackQuery) -> None:
+    try:
+        await query.message.delete()
+    except TelegramBadRequest:
+        pass
+    await query.answer()
 
 
 @router.message(Command("play", "mpv"))
@@ -1355,7 +1581,7 @@ async def cmd_play(message: Message, command: CommandObject) -> None:
         return
     _remember_chat(message)
     await asyncio.to_thread(player.play, get_settings(), pl.path)
-    await _reply_playing(message, f"▶ Playing: {pl.display}")
+    await _reply_playing(message, f"▶ Playing: {pl.display}", pl=pl)
 
 
 @router.message(Command("last", "continue"))
@@ -1401,8 +1627,10 @@ async def _replay(message: Message, target: str) -> None:
     title = playlists.prettify(path.stem)
     if path.suffix.lower() == ".m3u":
         await asyncio.to_thread(player.play, get_settings(), path)
-    else:
-        await asyncio.to_thread(player.play_file, get_settings(), path, path.stem)
+        pl = await asyncio.to_thread(_playlist_for_path, path)
+        await _reply_playing(message, f"▶ Playing: {title}", pl=pl)
+        return
+    await asyncio.to_thread(player.play_file, get_settings(), path, path.stem)
     await _reply_playing(message, f"▶ Playing: {title}")
 
 
@@ -1971,6 +2199,7 @@ async def cmd_help(message: Message) -> None:
         "<b>/health</b> — system health: player, tools, disks\n"
         "<b>/fix</b> — repair broken playlists\n"
         "<b>/scan</b> — create playlists for newly-added media\n"
-        "<b>/update_ytdlp</b> — update yt-dlp (when YouTube breaks)\n"
+        "<b>/update_ytdlp</b> — update yt-dlp (when YouTube breaks)\n\n"
+        "<i>This product uses the TMDB API but is not endorsed or certified by TMDB.</i>"
     )
     await message.reply(text, parse_mode=ParseMode.HTML)

@@ -67,6 +67,11 @@ Telegram ─▶ bot.py ─▶ src/commands ─┤
   `adjust_volume` clamps to 0–130. Pure I/O with an injectable path → testable against a fake server.
   Also holds `read_status()` (now-playing as JSON-friendly fields, the remote API's `GET /status`) and
   `CTL_ACTIONS`, the name→client-call table shared by the panel's `ctl:` callbacks and `POST /ctl`.
+- `src/metadata.py` — optional TMDB v3 metadata (`TMDB_API_KEY`): classifies local playlists as
+  single-entry movies vs multi-entry shows/cartoons, strips season/year markers from names, matches
+  TMDB movie/TV search results, caches metadata/negative results plus posters under the state
+  directory (`metadata_cache.json`, `posters/`), and maps mpv's current media path back to its
+  playlist. Empty key = no network and the old text UI; failures degrade to text.
 - `src/playlists.py` — `discover()` (case-insensitive **stable** sort so global indices stay valid
   between a `/library` render and a later `/play <n>`; scans `*.m3u` directly in a playlists dir
   **and one level of nested folders**, whose name becomes the playlist's `subcategory`), `find()`
@@ -112,11 +117,13 @@ Telegram ─▶ bot.py ─▶ src/commands ─┤
   playlist list; categories with subcategories (tutorials → provider) show a subcategory menu first.
   Pure helpers (`categories`/`subcategories`/`indices_for`/`page_*`) are unit-tested. **Index-based**
   callback grammar (stable for a fixed library): `cats`, `c:<ci>[:<page>]`, `s:<ci>:<si>[:<page>]`,
-  `pl:<global_index>`, `noop`.
+  `pl:<global_index>`, `mplay:<global_index>`, `mback`, `noop`.
 - `src/commands.py` — handlers push blocking IPC/subprocess work to `asyncio.to_thread`. `_ipc()`
   centralizes error→message translation. Play buttons carry the **global** playlist index. `/info`
-  posts the **now-playing panel** (`now_playing_keyboard` + `_status_text`); the `ctl:<action>`
-  callbacks (`cb_ctl`, dispatched via `CTL_ACTIONS`) run an IPC op then edit the panel in place.
+  posts the **now-playing panel** (`now_playing_keyboard` + `_status_text`), as a photo panel with
+  the TMDB poster above the controls when metadata resolves; `pl:` taps open a photo media card
+  (`mplay:` starts it, `mback` closes it), while the `ctl:<action>` callbacks (`cb_ctl`, dispatched
+  via `CTL_ACTIONS`) run an IPC op then edit the panel/caption in place.
   `/fix` calls `generate.repair_playlists`. The playlist scan is cached (`_all_playlists`,
   `refresh_cache`).
 - `src/generate.py` — idempotent playlist creation (`generate_missing` → `generate_flat`/

@@ -185,6 +185,16 @@ def test_play_pause_toggle_label_reflects_state():
     assert toggle_text(None) == "⏯"         # unknown → neutral
 
 
+def test_media_card_keyboard_callbacks():
+    from src.keyboards import media_card_keyboard
+    kb = media_card_keyboard("abcdef0123456789")
+    buttons = [b for row in kb.inline_keyboard for b in row]
+    assert [(b.text, b.callback_data) for b in buttons] == [
+        ("▶ Play", "mplay:abcdef0123456789"),
+        ("← Back", "mback"),
+    ]
+
+
 def test_search_results_keyboard_uses_global_indices():
     from src.keyboards import search_results_keyboard
     pls = make_flat({"cartoons": 2, "movie": 2})
