@@ -1089,7 +1089,7 @@ async def _send_panel(message: Message, *, edit: bool = False) -> None:
                 pass  # "message is not modified" when nothing changed — ignore
         else:
             try:
-                await message.edit_text(body, reply_markup=kb)
+                await message.edit_text(caption, reply_markup=kb)
             except TelegramBadRequest:
                 pass  # "message is not modified" when nothing changed — ignore
         return

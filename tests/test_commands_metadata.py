@@ -135,6 +135,9 @@ async def test_send_panel_photo_new_and_in_place_edit(tmp_path, settings, monkey
     text_msg = FakeMessage()
     await commands._send_panel(text_msg, edit=True)
     text_msg.edit_text.assert_awaited_once()
+    edited = text_msg.edit_text.await_args.args[0]
+    assert "🎬 Inception (2010)" in edited
+    assert "A thief enters dreams" in edited
     text_msg.edit_caption.assert_not_awaited()
 
 
