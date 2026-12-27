@@ -166,5 +166,130 @@ Telegram ─▶ bot.py ─▶ src/commands ─┤
   and must agree with them.
 - The bot does not start mpv itself except via `src/player.play()`. IPC commands surface
   "mpv is not running" when the socket is dead.
+
+## Issues
+
+Use the software-factory format so an agent can pick up an issue without asking for missing details.
+Bodies use `##` sections in this order (GitHub forms: `.github/ISSUE_TEMPLATE/bug.yml`, `feature.yml`):
+
+- `## Problem` — what is wrong or missing, current behavior and scope. Bugs add
+  `## Reproduction`, `## Expected behavior` and `## Actual behavior`.
+- `## Acceptance criteria` — observable results that make the issue done.
+- `## Affected surface` — modules, handlers, keyboards, config, docs or packaging touched.
+- `## Constraints` — safety and scope limits (fixture-only tests with mocked mpv/IPC and Telegram,
+  no real tokens or account data, no network in unit tests, nothing blocking the asyncio event loop).
+- `## Verification` — unit tests, fixtures, manual Telegram checks or measurements expected.
+- `## Notes` / `## References` — optional background, design detail, related issues and docs.
+
+Keep titles imperative and specific. Describe the desired behavior directly; do not name or compare
+against other apps or competitors. Write `Not specified — needs triage.` for unknown fields instead
+of inventing requirements; an issue is ready for factory work only when every required section is
+filled.
+
+## Software factory
+
+When the user says **launch software-factory** (or asks to run an issue through the factory), execute
+the complete loop below; the full playbook is in
+`~/Documents/vault/ai/playbooks/software-factory.md` (read it when available).
+
+1. **Pick/triage:** prefer an open `factory:ready` issue on the
+   [tg-mpv-bot roadmap board](https://github.com/users/antlis/projects/4); every required issue section
+   must be filled. If none are ready, propose the next triaged tickets (roadmap/reliability) or fill
+   missing issue sections before implementing.
+2. **Implement:** use a dedicated git worktree and branch off `master` named
+   `factory/<issue>-<slug>`; never edit the user's active worktree or share one between agents.
+   Follow the architecture and testing rules in this file, update `CHANGELOG.md` and docs for
+   user-visible changes, and run targeted checks (`uv run ruff check .`,
+   `uv run pytest <targeted tests>`). Unit tests must mock mpv IPC and Telegram; never use real
+   tokens or live network calls.
+3. **PR:** commit the work, push the branch, open a PR whose body includes `Closes #<issue>`, mark
+   it ready for review (`gh pr ready <PR>`) so the OpenCode workflow runs, and set the issue's
+   project status to **In review**.
+4. **Review loop:** run `python3 scripts/factory_review.py <PR> --wait --json` and wait for a verdict
+   for the current head SHA. Only exit `0` (clean) for the current head counts. On findings, fix
+   every finding, rerun targeted checks, commit and push; the push starts a new review for the new
+   head, then repeat. Cap at 3 fix/push cycles, then comment the remaining findings and stop for a
+   human. Draft/unavailable/error/pending timeouts or an exhausted loop are blockers: comment them
+   and stop.
+5. **QA:** once review is clean for the current head and required CI (`test (3.11)`, `test (3.12)`,
+   `test (3.13)`, `nix`) is green, run `python3 scripts/factory_qa.py <PR>`. It posts/updates one
+   sticky PR comment (`<!-- factory-qa -->`) with the head-bound review verdict, CI checks,
+   mergeability, linked issue acceptance criteria and blockers. Exit `0` passed, `1` failed,
+   `2` pending, `3` error; re-running replaces the report for the current head. Set the issue to
+   **Ready for QA** only on exit `0`; failed/pending QA goes back to the implementer or waits.
+6. **Approval gate:** when presenting **Ready for QA**, show the issue's **Acceptance criteria**
+   checklist verbatim, the QA verdict, required CI results, and any manual Telegram/runtime
+   verification performed on the homelab production bot and actual TV (for example a
+   playback/panel check or screenshot path); say which checks demonstrate the feature and each
+   criterion. Ask **"OK to merge?"** Never merge or move the issue to **Done** without explicit
+   human approval; silence or a passing report is not approval.
+7. **Merge:** on explicit approval, verify every acceptance criterion against the QA evidence,
+   tests and manual checks; tick the verified criteria on the issue and in the sticky PR QA report
+   comment; merge with a merge commit (`gh pr merge <PR> --merge`); move the issue to **Done** and
+   pull `master`. Suggest the next tickets to work on (prefer `factory:ready`) so delivery continues
+   as a non-stop loop.
+8. **Release:** never release or tag automatically. Releases are a separate task the human commands
+   after deciding enough features are ready.
+
+### Manual QA on homelab (actual TV)
+
+Manual and playback QA uses the **production bot on the homelab**, never a separate test bot or a
+second poller.
+
+- Rebuild/deploy the branch on `homelab-ts` (the homelab host running `tg-mpv-bot` as a user
+  service), restart the production service, and run targeted host checks there when host-specific
+  behavior matters.
+- Verify display access before judging TV output:
+  ```bash
+  ssh homelab-ts 'export DISPLAY=:0 XAUTHORITY=/run/user/$(id -u)/gdm/Xauthority; import -window root /tmp/tg-mpv-qa.png; file /tmp/tg-mpv-qa.png; rm -f /tmp/tg-mpv-qa.png'
+  ```
+  On 2026-12-27 this returned `PNG image data, 1360 x 768` from the TV display. Capture a screenshot
+  at the moment under test when playback/panel evidence is needed, then remove the temp file.
+- Do the Telegram interaction in the production bot chat and record the command/result or
+  screenshot path in the PR/QA report.
+- Never run `bot.py` by hand alongside the systemd service (`systemctl --user status tg-mpv-bot`),
+  and never start a separate test bot.
+
+## Automated review loop
+
+The OpenCode review workflow (`.github/workflows/opencode-review.yml`) posts a sticky PR comment
+(`No findings.` or `## High/Medium/Low`); it is advisory and only runs on non-draft PRs. It needs
+the repository secret `OPENCODE_API_KEY`; set repository variable `OPENCODE_MODEL` to override the
+model. Without the key the workflow skips with a notice. After pushing, wait for the verdict for
+the current head SHA with:
+
+```bash
+python3 scripts/factory_review.py <PR> --wait --json
+```
+
+Exit codes: `0` clean, `1` findings (the review body is printed), `2` pending/timeout, `3`
+draft/failed/unavailable/unknown. Treat only exit 0 for the current head as clean, and mark a
+draft PR ready (`gh pr ready <PR>`) once local checks pass so review can run. On findings, fix
+every finding, rerun the targeted checks, commit and push; the push triggers a new review. Cap at
+3 fix/push cycles, then stop for a human. Move the issue to **Ready for QA** only when the review
+is clean for the current head and required CI is green; never merge automatically.
+
+After review is clean, run `python3 scripts/factory_qa.py <PR>`. It updates one sticky PR comment
+(`<!-- factory-qa -->`) with the head-bound review/CI gates, mergeability, linked issue acceptance
+criteria and blockers. Exit `0` passed, `1` failed, `2` pending, `3` error; re-running replaces the
+comment for the current head. Move the issue to **Ready for QA** only on exit `0`; failed/pending QA
+goes back to the implementer or waits. Once QA passes and the issue is Ready for QA, stop and ask
+the human `OK to merge?`, showing the issue's **Acceptance criteria** checklist verbatim alongside
+the QA verdict and any manual-only checks performed on the homelab production bot/TV, so they can
+double-check before approving. Never merge or move the issue to Done until the human explicitly
+confirms; silence or a passing report is not approval.
+
+When the human approves merging, verify every **Acceptance criteria** point against the QA evidence,
+tests and manual checks, tick the verified criteria on the issue **and in the sticky PR QA report
+comment** (`<!-- factory-qa -->`) so both show checked boxes, merge the PR with a merge commit
+(`gh pr merge <PR> --merge`), move the issue to **Done** and pull `master`. Do not release or tag
+unless separately commanded: releases are a separate task once the human decides enough features
+are ready. After the merge, suggest the next tickets to work on (prefer `factory:ready`, then
+roadmap/triage) so ticket delivery stays non-stop.
+
+## Conventions
+
+- Minimal, surgical changes; match the surrounding style and comment density.
+- Don't commit or push unless asked.
 </content>
 </invoke>

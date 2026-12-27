@@ -1,0 +1,77 @@
+name: Bug report
+description: Report something broken or behaving differently than expected
+title: ""
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use the software-factory format documented in `CLAUDE.md`.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is wrong or missing, and what is the impact?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Steps, host/mpv/Telegram setup, bot version and logs needed to reproduce.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected_behavior
+    attributes:
+      label: Expected behavior
+      description: What should happen instead?
+    validations:
+      required: true
+  - type: textarea
+    id: actual_behavior
+    attributes:
+      label: Actual behavior
+      description: What happens now?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance criteria
+      description: Observable results that make this done. Use a checklist.
+      placeholder: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: affected_surface
+    attributes:
+      label: Affected surface
+      description: Modules, handlers, keyboards, config, docs or packaging touched.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints
+      description: Safety and scope limits. Fixture-only tests with mocked mpv/IPC and Telegram, no real tokens or network calls, nothing blocking the asyncio event loop.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      description: Tests, fixtures, manual checks or measurements expected.
+    validations:
+      required: true
+  - type: input
+    id: references
+    attributes:
+      label: References
+      description: Related issues, docs or design links (optional).
+    validations:
+      required: false
