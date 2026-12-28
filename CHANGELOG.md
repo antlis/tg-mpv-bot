@@ -5,6 +5,8 @@ Notable changes to **tg-mpv-bot**. Format based on
 
 ## [Unreleased]
 ### Added
+- **Richer TMDB media details**: matched movie/show cards and now-playing panels also show
+  rating, runtime, genres, top-billed cast and director/creator when `TMDB_API_KEY` is set.
 - **Subtitles for local media** (optional `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USERNAME`,
   `OPENSUBTITLES_PASSWORD`): `/sub <lang>` searches OpenSubtitles for the playing movie/episode,
   caches the subtitle under the state directory and attaches it to mpv; repeat requests reuse the

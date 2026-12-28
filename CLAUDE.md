@@ -69,9 +69,10 @@ Telegram ─▶ bot.py ─▶ src/commands ─┤
   `CTL_ACTIONS`, the name→client-call table shared by the panel's `ctl:` callbacks and `POST /ctl`.
 - `src/metadata.py` — optional TMDB v3 metadata (`TMDB_API_KEY`): classifies local playlists as
   single-entry movies vs multi-entry shows/cartoons, strips season/year markers from names, matches
-  TMDB movie/TV search results, caches metadata/negative results plus posters under the state
-  directory (`metadata_cache.json`, `posters/`), and maps mpv's current media path back to its
-  playlist. Empty key = no network and the old text UI; failures degrade to text.
+  TMDB movie/TV search results, enriches matches with detail fields (runtime, genres, cast, rating,
+  director/creator) via `append_to_response=credits`, caches versioned metadata/negative results plus
+  posters under the state directory (`metadata_cache.json`, `posters/`), and maps mpv's current media
+  path back to its playlist. Empty key = no network and the old text UI; failures degrade to text.
 - `src/subtitles.py` — optional OpenSubtitles REST v1 subtitles for local media
   (`OPENSUBTITLES_API_KEY` + `OPENSUBTITLES_USERNAME` + `OPENSUBTITLES_PASSWORD`): derives the query
   from the playing filename plus optional TMDB metadata, caches downloads under

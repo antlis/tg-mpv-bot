@@ -92,6 +92,29 @@ async def test_tmdb_search_uses_v3_query_or_v4_bearer(monkeypatch):
     assert calls[1][1] == {"Authorization": "Bearer eyJ.payload.token"}
 
 
+async def test_tmdb_details_uses_auth_and_fetches_credits(monkeypatch):
+    calls = []
+
+    async def fake_json(url, params, headers=None):
+        calls.append((url, params, headers))
+        return {"genres": [{"name": "Sci-Fi"}]}
+
+    monkeypatch.setattr(metadata, "_get_json", fake_json)
+    await metadata._tmdb_details("movie", 27205, "abc123")
+    assert calls[0][0] == f"{metadata.TMDB_API_BASE}/movie/27205"
+    assert calls[0][1] == {
+        "append_to_response": "credits",
+        "api_key": "abc123",
+    }
+    assert calls[0][2] is None
+
+    await metadata._tmdb_details("tv", 1396, "eyJ.payload.token")
+    assert calls[1][0] == f"{metadata.TMDB_API_BASE}/tv/1396"
+    assert "api_key" not in calls[1][1]
+    assert calls[1][2] == {"Authorization": "Bearer eyJ.payload.token"}
+    assert await metadata._tmdb_details("movie", 0, "abc123") is None
+
+
 def test_playlist_token_is_stable():
     token = metadata.playlist_token(Path("/videos/movie/playlists/Inception.m3u"))
     assert token == metadata.playlist_token(Path("/videos/movie/playlists/Inception.m3u"))
@@ -115,6 +138,7 @@ def test_parse_search_results_maps_movie_and_tv():
     movie_data = {
         "results": [
             {
+                "id": 27205,
                 "title": "Inception",
                 "release_date": "2010-07-15",
                 "overview": "Dreams within dreams.",
@@ -131,6 +155,7 @@ def test_parse_search_results_maps_movie_and_tv():
             year=2010,
             overview="Dreams within dreams.",
             poster_url="https://image.tmdb.org/t/p/w500/inc.jpg",
+            tmdb_id=27205,
         )
     ]
     tv_data = {
@@ -149,6 +174,71 @@ def test_parse_search_results_maps_movie_and_tv():
     assert shows[0].poster_url == ""
     assert metadata.parse_search_results("movie", {"results": "bad"}) == []
     assert metadata.parse_search_results("movie", None) == []
+
+
+def test_parse_details_movie_and_tv_caps_and_normalizes():
+    movie = metadata.parse_details(
+        "movie",
+        {
+            "genres": [
+                {"name": "Sci-Fi"},
+                {"name": "Action"},
+                {"name": "Sci-Fi"},
+                {"name": " "},
+            ],
+            "runtime": 148,
+            "vote_average": 8.438,
+            "credits": {
+                "cast": [{"name": f"Actor {i}"} for i in range(1, 8)],
+                "crew": [
+                    {"name": "Christopher Nolan", "job": "Director"},
+                    {"name": "Emma Thomas", "job": "Producer"},
+                    {"name": "Christopher Nolan", "job": "Director"},
+                ],
+            },
+        },
+    )
+    assert movie.genres == ("Sci-Fi", "Action")
+    assert movie.cast == tuple(f"Actor {i}" for i in range(1, 6))
+    assert movie.creators == ("Christopher Nolan",)
+    assert movie.runtime == 148
+    assert movie.rating == 8.4
+
+    tv = metadata.parse_details(
+        "tv",
+        {
+            "genres": [{"name": "Western"}],
+            "episode_run_time": [0, 55, 60],
+            "vote_average": 8.2,
+            "created_by": [{"name": "David Milch"}],
+            "credits": {
+                "cast": [{"name": "Timothy Olyphant"}],
+                "crew": [{"name": "Ignored", "job": "Director"}],
+            },
+        },
+    )
+    assert tv.genres == ("Western",)
+    assert tv.cast == ("Timothy Olyphant",)
+    assert tv.creators == ("David Milch",)
+    assert tv.runtime == 55
+    assert tv.rating == 8.2
+
+
+def test_parse_details_malformed_defaults():
+    assert metadata.parse_details("movie", None) == metadata.MediaDetails()
+    assert metadata.parse_details(
+        "movie",
+        {
+            "genres": "bad",
+            "runtime": -5,
+            "vote_average": True,
+            "credits": {"cast": "bad", "crew": "bad"},
+        },
+    ) == metadata.MediaDetails()
+    assert (
+        metadata.parse_details("tv", {"episode_run_time": "bad"})
+        == metadata.MediaDetails()
+    )
 
 
 def test_pick_best_title_article_and_year():
@@ -302,6 +392,136 @@ async def test_resolve_recovers_from_corrupt_cache(tmp_path, monkeypatch):
 
     cache_file.write_text(json.dumps({str(movie.path): {"broken": True}}))
     assert (await metadata.resolve(s, movie)).title == "Inception"
+
+
+async def test_resolve_fetches_and_caches_details(tmp_path, monkeypatch):
+    searches = []
+    detail_calls = []
+
+    async def fake_search(kind, title, year, api_key):
+        searches.append(kind)
+        return [
+            metadata.MediaMeta(
+                kind="movie",
+                title="Inception",
+                year=2010,
+                overview="Dreams.",
+                poster_url="https://image.tmdb.org/t/p/w500/inc.jpg",
+                tmdb_id=27205,
+            )
+        ]
+
+    async def fake_details(kind, tmdb_id, api_key):
+        detail_calls.append((kind, tmdb_id))
+        return metadata.MediaDetails(
+            genres=("Sci-Fi", "Action"),
+            cast=("Leonardo DiCaprio", "Joseph Gordon-Levitt"),
+            creators=("Christopher Nolan",),
+            runtime=148,
+            rating=8.4,
+        )
+
+    monkeypatch.setattr(metadata, "_tmdb_search", fake_search)
+    monkeypatch.setattr(metadata, "_tmdb_details", fake_details)
+    s = _settings(tmp_path)
+    movie = _playlist(tmp_path, "Inception.2010", ["film.mkv"])
+
+    first = await metadata.resolve(s, movie)
+    assert first.tmdb_id == 27205
+    assert first.genres == ("Sci-Fi", "Action")
+    assert first.cast == ("Leonardo DiCaprio", "Joseph Gordon-Levitt")
+    assert first.creators == ("Christopher Nolan",)
+    assert first.runtime == 148
+    assert first.rating == 8.4
+
+    second = await metadata.resolve(s, movie)
+    assert second == first
+    assert searches == ["movie"]
+    assert detail_calls == [("movie", 27205)]
+    doc = json.loads((tmp_path / "state" / "metadata_cache.json").read_text())
+    entry = doc[str(movie.path)]
+    assert entry["version"] == metadata.META_VERSION
+    assert entry["meta"]["tmdb_id"] == 27205
+    assert entry["meta"]["cast"] == ["Leonardo DiCaprio", "Joseph Gordon-Levitt"]
+
+
+async def test_resolve_detail_failure_keeps_base_metadata(tmp_path, monkeypatch):
+    async def fake_search(kind, title, year, api_key):
+        return [
+            metadata.MediaMeta(
+                kind="movie",
+                title="Inception",
+                year=2010,
+                overview="Dreams.",
+                poster_url="",
+                tmdb_id=27205,
+            )
+        ]
+
+    async def fail_details(kind, tmdb_id, api_key):
+        return None
+
+    monkeypatch.setattr(metadata, "_tmdb_search", fake_search)
+    monkeypatch.setattr(metadata, "_tmdb_details", fail_details)
+    movie = _playlist(tmp_path, "Inception", ["film.mkv"])
+    meta = await metadata.resolve(_settings(tmp_path), movie)
+    assert meta.title == "Inception"
+    assert meta.cast == ()
+    assert meta.rating is None
+
+
+async def test_resolve_skips_details_without_tmdb_id(tmp_path, monkeypatch):
+    detail_calls = []
+
+    async def fake_search(kind, title, year, api_key):
+        return [_movie()]
+
+    async def fake_details(kind, tmdb_id, api_key):
+        detail_calls.append((kind, tmdb_id))
+        return metadata.MediaDetails()
+
+    monkeypatch.setattr(metadata, "_tmdb_search", fake_search)
+    monkeypatch.setattr(metadata, "_tmdb_details", fake_details)
+    movie = _playlist(tmp_path, "Inception", ["film.mkv"])
+    meta = await metadata.resolve(_settings(tmp_path), movie)
+    assert meta.title == "Inception"
+    assert detail_calls == []
+
+
+async def test_old_cache_entries_are_refetched(tmp_path, monkeypatch):
+    searches = []
+
+    async def fake_search(kind, title, year, api_key):
+        searches.append(kind)
+        return [_movie()]
+
+    monkeypatch.setattr(metadata, "_tmdb_search", fake_search)
+    movie = _playlist(tmp_path, "Inception", ["film.mkv"])
+    cache_file = tmp_path / "state" / "metadata_cache.json"
+    fingerprint = metadata._playlist_fingerprint(movie.path)
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text(
+        json.dumps(
+            {
+                str(movie.path): {
+                    "fingerprint": fingerprint,
+                    "meta": {
+                        "kind": "movie",
+                        "title": "Stale",
+                        "year": 2010,
+                        "overview": "",
+                        "poster_url": "",
+                    },
+                }
+            }
+        )
+    )
+
+    meta = await metadata.resolve(_settings(tmp_path), movie)
+    assert meta.title == "Inception"
+    assert searches == ["movie"]
+    doc = json.loads(cache_file.read_text())
+    assert doc[str(movie.path)]["version"] == metadata.META_VERSION
 
 
 async def test_poster_file_downloads_once(tmp_path, monkeypatch):

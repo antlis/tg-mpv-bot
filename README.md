@@ -12,7 +12,7 @@ phone. No AI, no cloud — the bot talks to mpv's [JSON IPC
 socket](https://mpv.io/manual/stable/#json-ipc) directly from Python.
 
 - 📋 **Browse** playlists by category with inline keyboards, or search
-- 🎭 **Posters & descriptions** — optional TMDB integration shows movie/show/cartoon cards and puts the poster above the now-playing controls
+- 🎭 **Posters & details** — optional TMDB integration shows movie/show/cartoon cards with poster, description, rating, runtime, genres, cast and director/creator, and puts the poster above the now-playing controls
 - 🔗 **Stream URLs** — send a link, mpv plays it via yt-dlp (1000+ sites); custom site plugins and an optional headless-Chromium fallback cover pages yt-dlp can't read
 - 📨 **Send a file** — forward any video/audio from Telegram, it plays on the TV
 - 📥 **Upload what's playing** — the panel's 📥 button sends the current library file (or downloads the stream with a live progress bar first) to the chat; needs `API_SERVER_URL` for anything over 50 MB
@@ -375,7 +375,7 @@ Only `BOT_TOKEN` is required.
 | `YTDL_UPDATE_DAYS` | `0` | If >0, auto-update yt-dlp every N days (recommended: `7`) and report version bumps in chat |
 | `REMOTE_PLAY_TOKEN` | *(none, API off)* | Turns on the [remote play API](#remote-play-api) and is the bearer token it requires |
 | `REMOTE_PLAY_BIND` | `127.0.0.1:8085` | `host:port` the remote play API listens on (a LAN or Tailscale address to reach it from other machines) |
-| `TMDB_API_KEY` | *(none, metadata off)* | Free TMDB v3 API key for movie/show/cartoon posters and descriptions (cached in the state directory) |
+| `TMDB_API_KEY` | *(none, metadata off)* | Free TMDB v3 API key for movie/show/cartoon posters, descriptions, cast, genres, rating and runtime (cached in the state directory) |
 | `OPENSUBTITLES_API_KEY` / `OPENSUBTITLES_USERNAME` / `OPENSUBTITLES_PASSWORD` | *(none, off)* | OpenSubtitles REST credentials (consumer API key + site login) enabling `/sub <lang>` to fetch subtitles for local media, cached under `<state dir>/subtitles/`; all three required |
 | `STATE_FILE` | `~/.local/state/tg-mpv-bot/state.json` | Watch history / notification target |
 | `LOCK_FILE` | `/tmp/tg-mpv-bot.lock` | Single-instance lock |

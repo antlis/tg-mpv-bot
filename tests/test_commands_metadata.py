@@ -57,6 +57,29 @@ def _playlist(tmp_path):
     return Playlist(name="Inception 2010", category="movie", path=path)
 
 
+def _rich_meta():
+    return metadata.MediaMeta(
+        kind="movie",
+        title="Inception",
+        year=2010,
+        overview="A thief enters dreams to plant an idea.",
+        poster_url="https://image.tmdb.org/t/p/w500/inc.jpg",
+        tmdb_id=27205,
+        genres=("Sci-Fi", "Thriller", "Action", "Extra"),
+        cast=(
+            "Actor One",
+            "Actor Two",
+            "Actor Three",
+            "Actor Four",
+            "Actor Five",
+            "Actor Six",
+        ),
+        creators=("Christopher Nolan", "Second Director", "Third Director", "Fourth Director"),
+        runtime=148,
+        rating=8.4,
+    )
+
+
 def test_card_and_panel_captions_include_metadata_and_truncate():
     meta = _meta()
     card = commands._card_caption(meta)
@@ -79,6 +102,55 @@ def test_card_and_panel_captions_include_metadata_and_truncate():
     )
     assert len(commands._card_caption(long_meta)) <= commands._CAPTION_MAX
     assert len(commands._panel_caption("base", long_meta)) <= commands._CAPTION_MAX
+
+
+def test_card_and_panel_captions_include_rich_details():
+    meta = _rich_meta()
+    card = commands._card_caption(meta)
+    assert card.startswith("🎬 Inception (2010)\n")
+    assert "⭐ 8.4/10 · ⏱ 148 min · Sci-Fi, Thriller, Action" in card
+    assert "Cast: Actor One, Actor Two, Actor Three, Actor Four, Actor Five" in card
+    assert "Actor Six" not in card
+    assert "Director: Christopher Nolan, Second Director, Third Director" in card
+    assert "Fourth Director" not in card
+    assert meta.overview in card
+
+    panel = commands._panel_caption("▶ playing 1:00 / 2:00", meta, replace_title=True)
+    assert panel.splitlines()[0] == "🎬 Inception (2010)"
+    assert "Cast: Actor One, Actor Two, Actor Three, Actor Four, Actor Five" in panel
+
+    tv = metadata.MediaMeta(
+        kind="tv",
+        title="Deadwood",
+        year=2004,
+        overview="Western.",
+        poster_url="u",
+        creators=("David Milch",),
+        rating=8.2,
+        runtime=55,
+    )
+    tv_panel = commands._panel_caption("🎬 Episode\n▶ playing", tv, replace_title=True)
+    assert tv_panel.splitlines()[:3] == [
+        "🎬 Episode",
+        "📺 Deadwood (2004)",
+        "⭐ 8.2/10 · ⏱ 55 min",
+    ]
+    assert "Creator: David Milch" in tv_panel
+
+    long_rich = metadata.MediaMeta(
+        kind="movie",
+        title="Long",
+        year=None,
+        overview="word " * 500,
+        poster_url="u",
+        genres=("Genre",),
+        cast=("Actor",),
+        creators=("Director",),
+        rating=7.0,
+        runtime=200,
+    )
+    assert len(commands._card_caption(long_rich)) <= commands._CAPTION_MAX
+    assert len(commands._panel_caption("base", long_rich)) <= commands._CAPTION_MAX
 
 
 async def test_reply_playing_uses_photo_with_metadata_and_text_without(
