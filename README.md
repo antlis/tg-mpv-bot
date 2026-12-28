@@ -199,6 +199,38 @@ nesting level for subcategories):
 - No library at all is fine too — URL streaming, YouTube search and Telegram
   file playback work without one.
 
+#### Naming playlists for TMDB metadata
+
+When `TMDB_API_KEY` is set, metadata is matched from the **playlist filename**
+(not the media file inside it). Use a clean filename based on the exact TMDB
+title:
+
+- **Movies:** `Movie Title (YYYY).m3u` — e.g. `Heat (1995).m3u`,
+  `Rock & Rule (1983).m3u`.
+- **Shows/cartoons:** `Show Name.m3u` for a multi-season playlist, or
+  `Show Name S01.m3u` / `Show Name Season 1.m3u` for one season. Playlist
+  with one local video entry is treated as a movie; multiple entries as a show.
+- Use the **TMDB display title and spelling**, in Latin script (TMDB is
+  queried with the default English locale). Keep `&` vs `and`, apostrophes,
+  and Roman numerals as TMDB writes them: `The Ren & Stimpy Show`,
+  `Singin' in the Rain (1952)`, `Pusher 3 (2005)`, `Clerks II`.
+- Put the year in parentheses. Avoid a leading year (`1998 - Cowboy Bebop`),
+  season ranges (`Season 1-7`, `S01-S06`), and extra edition/collection words
+  that are not part of the TMDB title (`Extended Cut`, `UNCUT`, `Explicit`,
+  `Remastered`, `Trilogy`, `Collection`).
+- Localized or fan titles will not resolve: use `The Witcher` instead of
+  `Wiedzmin`, `The Cable Guy` instead of `the-cabel-guy`, and
+  `Beavis and Butt-Head Do the Universe` instead of `bevis-...`. Non-Latin
+  titles such as Cyrillic ones normalize to an empty search key; add the
+  English TMDB title to the playlist filename if metadata is desired.
+
+If a card shows text instead of poster/cast details, rename the playlist file
+to the TMDB title/year and reopen it; the negative cache is keyed by playlist
+path, so the renamed file resolves freshly. Release/quality tags in brackets
+or after a known token (`1080p`, `BluRay`, `WEB-DL`, `x265`, `YTS`, ...) are
+stripped automatically, but hand-named playlists are cleanest with
+`Title (YYYY).m3u`.
+
 ### 5. Run it permanently
 
 **AUR install** — the unit ships with the package and reads
