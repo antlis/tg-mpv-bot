@@ -272,7 +272,7 @@ def _set_session_cookie(
         path="/mini",
         secure=secure,
         httponly=True,
-        samesite="Lax",
+        samesite="None" if secure else "Lax",
     )
 
 
@@ -326,6 +326,7 @@ _AUTH_HTML = """<!doctype html>
       try {
         const res = await fetch("/mini/api/session", {
           method: "POST",
+          credentials: "include",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify(body),
         });
