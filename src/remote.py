@@ -252,8 +252,8 @@ async def _ctl(request: web.Request) -> web.Response:
 
 
 def enabled(settings: Settings) -> bool:
-    """Whether the web server should listen (remote API or Mini App configured)."""
-    return bool(settings.remote_play_token or settings.mini_app_url)
+    """Whether the web server should listen (remote API or valid Mini App URL)."""
+    return bool(settings.remote_play_token or miniapp.is_mini_app_url(settings.mini_app_url))
 
 
 def make_app(settings: Settings) -> web.Application:
@@ -281,6 +281,6 @@ async def start(settings: Settings) -> web.AppRunner | None:
     logger.info(
         "Web server on %s (remote API bearer token%s)",
         settings.remote_play_bind,
-        ", Mini App at /mini/" if settings.mini_app_url else "",
+        ", Mini App at /mini/" if miniapp.is_mini_app_url(settings.mini_app_url) else "",
     )
     return runner

@@ -339,6 +339,8 @@ def test_enabled_when_either_remote_token_or_mini_app_url_is_set():
     assert remote.enabled(Settings(bot_token="x")) is False
     assert remote.enabled(Settings(bot_token="x", remote_play_token="t")) is True
     assert remote.enabled(Settings(bot_token="x", mini_app_url="https://x/mini/")) is True
+    assert remote.enabled(Settings(bot_token="x", mini_app_url="http://x/mini/")) is False
+    assert remote.enabled(Settings(bot_token="x", mini_app_url="https://x/other")) is False
 
 
 # ── bot command ──────────────────────────────────────────────────────
