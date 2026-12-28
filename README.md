@@ -507,9 +507,10 @@ forwarding `/mini/` (including `/mini/static/`, `/mini/api/` and `/mini/art/`). 
 HTTPS for Web App buttons; prefer a LAN/Tailscale-only hostname instead of the public
 `gtamusic.duckdns.org` endpoint. Do not expose this listener directly to the internet: the UI,
 static assets, artwork and API are gated by a signed session cookie (or Telegram `initData` on API
-calls), with the same `ALLOWED_USERS` allowlist as the bot. `/mini/` redirects to `/mini/auth`,
-which signs in automatically inside Telegram or via the short-lived browser link from `/mini`.
-`REMOTE_PLAY_TOKEN` is not used by the Mini App.
+calls), with the same `ALLOWED_USERS` allowlist as the bot. `/mini/` serves the sign-in page
+directly when unauthenticated (keeping Telegram's `#tgWebAppData` fragment intact), signs in
+automatically inside Telegram, or accepts the short-lived browser link from `/mini` at
+`/mini/auth?token=…`. `REMOTE_PLAY_TOKEN` is not used by the Mini App.
 
 The UI shows accurate now-playing status, current-media artwork (local/TMDB/placeholder fallback),
 transport/volume/seek/stop controls, audio/subtitle track selection when mpv exposes tracks, a

@@ -400,7 +400,8 @@ async def auth_middleware(
     user = _request_user(request, settings)
     if user is None:
         if path in ("/mini", "/mini/"):
-            return web.Response(status=302, headers={"Location": "/mini/auth"})
+            # Serve sign-in directly so Telegram's #tgWebAppData fragment survives.
+            return _auth_html()
         return _error(401, "unauthorized")
     if not _allowed(settings, user):
         return _error(403, "forbidden")

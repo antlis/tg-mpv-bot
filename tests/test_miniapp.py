@@ -183,8 +183,9 @@ async def client(app_settings: Settings):
 
 async def test_static_ui_and_art_require_auth(client):
     page = await client.get("/mini/", allow_redirects=False)
-    assert page.status == 302
-    assert page.headers["Location"] == "/mini/auth"
+    assert page.status == 200
+    assert "telegram-web-app.js" in await page.text()
+    assert "Sign in" in await page.text()
 
     js = await client.get("/mini/static/app.js")
     assert js.status == 401
@@ -195,9 +196,9 @@ async def test_static_ui_and_art_require_auth(client):
     art = await client.get("/mini/art/placeholder")
     assert art.status == 401
 
-    redirect = await client.get("/mini", allow_redirects=False)
-    assert redirect.status == 302
-    assert redirect.headers["Location"] == "/mini/auth"
+    root = await client.get("/mini", allow_redirects=False)
+    assert root.status == 200
+    assert "Sign in" in await root.text()
 
     auth = await client.get("/mini/auth")
     assert auth.status == 200
