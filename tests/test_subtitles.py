@@ -395,6 +395,43 @@ def test_is_public_ip(ip, public):
     assert subtitles._is_public_ip(ip) is public
 
 
+async def test_public_resolver_rejects_private_addresses(monkeypatch):
+    async def fake_resolve(self, host, port=0, family=0):
+        return [
+            {
+                "hostname": host,
+                "host": "10.0.0.5",
+                "port": 443,
+                "family": 2,
+                "proto": 6,
+                "flags": 0,
+            }
+        ]
+
+    monkeypatch.setattr(subtitles.ThreadedResolver, "resolve", fake_resolve)
+    resolver = subtitles._PublicResolver()
+    with pytest.raises(OSError, match="non-public"):
+        await resolver.resolve("dl.opensubtitles.org", 443)
+
+
+async def test_public_resolver_allows_public_addresses(monkeypatch):
+    async def fake_resolve(self, host, port=0, family=0):
+        return [
+            {
+                "hostname": host,
+                "host": "8.8.8.8",
+                "port": 443,
+                "family": 2,
+                "proto": 6,
+                "flags": 0,
+            }
+        ]
+
+    monkeypatch.setattr(subtitles.ThreadedResolver, "resolve", fake_resolve)
+    resolver = subtitles._PublicResolver()
+    assert (await resolver.resolve("dl.opensubtitles.org", 443))[0]["host"] == "8.8.8.8"
+
+
 async def test_check_public_host_rejects_private_addresses(monkeypatch):
     monkeypatch.setattr(
         subtitles.socket,

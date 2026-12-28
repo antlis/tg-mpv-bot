@@ -26,6 +26,8 @@ from pathlib import Path
 from urllib.parse import unquote, urljoin, urlparse
 
 import aiohttp
+from aiohttp.abc import ResolveResult
+from aiohttp.resolver import ThreadedResolver
 
 from .config import Settings
 from .metadata import MediaMeta, parse_playlist_name
@@ -308,11 +310,32 @@ async def _check_public_host(host: str, port: int) -> None:
         raise SubtitleError("OpenSubtitles returned a blocked download host")
 
 
+class _PublicResolver(ThreadedResolver):
+    """Connect-time DNS guard: never connect to a private/link-local address.
+
+    Validating the URL upfront is not enough on its own (DNS can rebind between
+    the check and the connect); aiohttp connects to the addresses this resolver
+    returns, so rejecting them here closes that window.
+    """
+
+    async def resolve(
+        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
+    ) -> list[ResolveResult]:
+        results = await super().resolve(host, port, family)
+        if not results:
+            raise OSError(f"Could not resolve {host}")
+        if not all(_is_public_ip(str(result["host"])) for result in results):
+            logger.warning("Blocked subtitle download host %s (non-public address)", host)
+            raise OSError(f"Blocked non-public address for {host}")
+        return results
+
+
 async def _get_bytes(url: str) -> bytes:
     current = _validate_download_url(url)
     try:
         timeout = aiohttp.ClientTimeout(total=TIMEOUT * 2)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        connector = aiohttp.TCPConnector(resolver=_PublicResolver())
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
             for _ in range(MAX_REDIRECTS + 1):
                 parsed = urlparse(current)
                 await _check_public_host(parsed.hostname or "", parsed.port or 443)
