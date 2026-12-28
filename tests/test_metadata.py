@@ -253,6 +253,47 @@ def test_pick_best_title_article_and_year():
     assert metadata.pick_best(candidates, "Other", None) is None
 
 
+def test_cached_metadata_splits_hits_negatives_missing_and_tutorials(tmp_path):
+    s = _settings(tmp_path)
+    hit = _playlist(tmp_path, "Hit", ["film.mkv"])
+    miss = _playlist(tmp_path, "Miss", ["film.mkv"])
+    missing = _playlist(tmp_path, "Missing", ["film.mkv"])
+    tutorial_path = _playlist(tmp_path, "Tutorial", ["lesson.mkv"]).path
+    tutorial = Playlist(name="Tutorial", category="tutorials", path=tutorial_path)
+    cache_file = tmp_path / "state" / "metadata_cache.json"
+    for playlist, meta in ((hit, _movie("Inception", 2010)), (miss, None)):
+        metadata._store_cache_entry(
+            cache_file,
+            str(playlist.path),
+            {
+                "version": metadata.META_VERSION,
+                "fingerprint": metadata._playlist_fingerprint(playlist.path),
+                "meta": metadata._meta_to_dict(meta) if meta else None,
+            },
+        )
+
+    metas, missing_playlists = metadata.cached_metadata(
+        s.state_file, [hit, miss, missing, tutorial]
+    )
+
+    assert metas[0] == _movie("Inception", 2010)
+    assert metas[1:] == [None, None, None]
+    assert missing_playlists == [missing]
+
+
+async def test_resolve_caches_non_video_playlist(tmp_path, monkeypatch):
+    async def fail_search(*args):
+        raise AssertionError("non-video playlists must not search TMDB")
+
+    monkeypatch.setattr(metadata, "_tmdb_search", fail_search)
+    s = _settings(tmp_path)
+    stream = _playlist(tmp_path, "Stream", ["https://example.com/v.mkv"])
+
+    assert await metadata.resolve(s, stream) is None
+    doc = json.loads((tmp_path / "state" / "metadata_cache.json").read_text())
+    assert doc[str(stream.path)]["meta"] is None
+
+
 async def test_resolve_caches_positive_and_negative(tmp_path, monkeypatch):
     calls = []
 

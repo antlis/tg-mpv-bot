@@ -513,6 +513,36 @@ async def _tmdb_details(
     return parse_details(kind, data)
 
 
+def cached_metadata(
+    state_file: Path, playlists: list[Playlist]
+) -> tuple[list[MediaMeta | None], list[Playlist]]:
+    """Return cached metadata aligned with ``playlists`` plus unresolved ones.
+
+    This never touches the network: callers can render immediately and resolve
+    the returned missing playlists in the background.
+    """
+    cache = _load_cache(_cache_path(state_file))
+    metas: list[MediaMeta | None] = []
+    missing: list[Playlist] = []
+    for playlist in playlists:
+        if playlist.category.lower() == "tutorials":
+            metas.append(None)
+            continue
+        fingerprint = _playlist_fingerprint(playlist.path)
+        if fingerprint is None:
+            metas.append(None)
+            continue
+        cached = _cache_lookup(cache, str(playlist.path), fingerprint)
+        if cached is _MISSING:
+            metas.append(None)
+            missing.append(playlist)
+        elif isinstance(cached, MediaMeta):
+            metas.append(cached)
+        else:
+            metas.append(None)
+    return metas, missing
+
+
 async def resolve(settings, playlist: Playlist) -> MediaMeta | None:
     """Resolve (and cache) metadata for one local playlist, best-effort."""
     if not settings.tmdb_api_key or playlist.category.lower() == "tutorials":
@@ -529,6 +559,8 @@ async def resolve(settings, playlist: Playlist) -> MediaMeta | None:
 
     kind = await asyncio.to_thread(playlist_kind, playlist.path)
     if kind is None:
+        entry = {"version": META_VERSION, "fingerprint": fingerprint, "meta": None}
+        await asyncio.to_thread(_store_cache_entry, cache_file, key, entry)
         return None
     title, year, season = parse_playlist_name(playlist.name)
     if not title:

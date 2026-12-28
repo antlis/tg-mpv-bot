@@ -3,6 +3,11 @@
 Notable changes to **tg-mpv-bot**. Format based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+### Added
+- **Mini App library controls**: list/grid view toggle with persisted selection, TMDB thumbnails,
+  pagination, sorting and genre filtering when `TMDB_API_KEY` is configured.
+
 ## [1.19.0] — 2026-12-28
 ### Added
 - **Telegram Mini App** (optional `MINI_APP_URL`): `/mini` opens a mobile web UI served at `/mini/`

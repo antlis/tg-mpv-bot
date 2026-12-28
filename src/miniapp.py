@@ -22,7 +22,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from aiohttp import web
 
-from src import player, playlists, remote_queue
+from src import metadata, player, playlists, remote_queue
 from src.config import Settings
 from src.mpv_ipc import MpvError, MpvNotRunning
 
@@ -39,6 +39,15 @@ class MiniUser:
     id: int
     first_name: str = ""
     username: str = ""
+
+
+@dataclass
+class _MiniAppState:
+    metadata_task: asyncio.Task | None = None
+    playlists: list[playlists.Playlist] | None = None
+
+
+STATE_KEY = web.AppKey("miniapp_state", _MiniAppState)
 
 
 MINI_USER_KEY = web.RequestKey("mini_user", MiniUser)
@@ -201,31 +210,145 @@ def _playlist_id(path: Path) -> str:
     return hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:16]
 
 
-def _library_payload(settings: Settings) -> dict[str, Any]:
-    pls = playlists.discover(settings.playlist_dirs)
+def _meta_fields(meta: metadata.MediaMeta | None, display: str) -> dict[str, Any]:
+    if meta is None:
+        return {
+            "title": display,
+            "year": None,
+            "overview": "",
+            "genres": [],
+            "rating": None,
+            "poster": "",
+        }
     return {
-        "ok": True,
-        "categories": sorted({p.category for p in pls}, key=str.lower),
-        "playlists": [
-            {
-                "id": _playlist_id(pl.path),
-                "name": pl.name,
-                "display": pl.display,
-                "category": pl.category,
-                "subcategory": pl.subcategory,
-            }
-            for pl in pls
-        ],
+        "title": meta.title,
+        "year": meta.year,
+        "overview": meta.overview,
+        "genres": list(meta.genres),
+        "rating": meta.rating,
+        "poster": meta.poster_url,
     }
 
 
-async def _api_library(request: web.Request) -> web.Response:
+def _library_data(
+    settings: Settings,
+) -> tuple[dict[str, Any], list[playlists.Playlist], list[playlists.Playlist]]:
+    pls = playlists.discover(settings.playlist_dirs)
+    if settings.tmdb_api_key:
+        metas, missing = metadata.cached_metadata(settings.state_file, pls)
+    else:
+        metas, missing = [None] * len(pls), []
+    items = []
+    for pl, meta in zip(pls, metas, strict=True):
+        item = {
+            "id": _playlist_id(pl.path),
+            "name": pl.name,
+            "display": pl.display,
+            "category": pl.category,
+            "subcategory": pl.subcategory,
+        }
+        item.update(_meta_fields(meta, pl.display))
+        items.append(item)
+    payload = {
+        "ok": True,
+        "categories": sorted({p.category for p in pls}, key=str.lower),
+        "playlists": items,
+    }
+    return payload, pls, missing
+
+
+def _metadata_task_running(app: web.Application) -> bool:
+    task = app[STATE_KEY].metadata_task
+    return task is not None and not task.done()
+
+
+async def _warm_metadata(
+    app: web.Application,
+    settings: Settings,
+    missing: list[playlists.Playlist],
+) -> None:
     try:
-        payload = await asyncio.to_thread(_library_payload, _settings(request))
+        sem = asyncio.Semaphore(4)
+
+        async def one(playlist: playlists.Playlist) -> None:
+            async with sem:
+                try:
+                    await metadata.resolve(settings, playlist)
+                except Exception:
+                    logger.exception("Mini App metadata warm failed: %s", playlist.name)
+
+        await asyncio.gather(*(one(pl) for pl in missing))
+    finally:
+        state = app[STATE_KEY]
+        if state.metadata_task is asyncio.current_task():
+            state.metadata_task = None
+
+
+def _ensure_metadata_warm(
+    app: web.Application,
+    settings: Settings,
+    missing: list[playlists.Playlist],
+) -> None:
+    if _metadata_task_running(app):
+        return
+    app[STATE_KEY].metadata_task = asyncio.create_task(
+        _warm_metadata(app, settings, missing)
+    )
+
+
+async def _cleanup_metadata(app: web.Application) -> None:
+    state = app[STATE_KEY]
+    task = state.metadata_task
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    state.metadata_task = None
+
+
+async def _api_library(request: web.Request) -> web.Response:
+    settings = _settings(request)
+    try:
+        payload, pls, missing = await asyncio.to_thread(_library_data, settings)
     except Exception:
         logger.exception("Mini App library scan failed")
         return _error(500, "library scan failed")
+    request.app[STATE_KEY].playlists = pls
+    if settings.tmdb_api_key and missing:
+        _ensure_metadata_warm(request.app, settings, missing)
+    payload["metadata_warming"] = _metadata_task_running(request.app)
     return web.json_response(payload)
+
+
+async def _api_metadata(request: web.Request) -> web.Response:
+    settings = _settings(request)
+    pls = request.app[STATE_KEY].playlists
+    if pls is None:
+        return _error(409, "library not loaded")
+    try:
+        if settings.tmdb_api_key:
+            metas, _ = await asyncio.to_thread(
+                metadata.cached_metadata, settings.state_file, pls
+            )
+        else:
+            metas = [None] * len(pls)
+    except Exception:
+        logger.exception("Mini App metadata refresh failed")
+        return _error(500, "metadata refresh failed")
+    updates = {
+        _playlist_id(pl.path): _meta_fields(meta, pl.display)
+        for pl, meta in zip(pls, metas, strict=True)
+        if meta is not None
+    }
+    return web.json_response(
+        {
+            "ok": True,
+            "metadata": updates,
+            "metadata_warming": _metadata_task_running(request.app),
+        }
+    )
 
 
 async def _api_status(request: web.Request) -> web.Response:
@@ -298,11 +421,14 @@ async def _api_ctl(request: web.Request) -> web.Response:
 
 def add_routes(app: web.Application) -> None:
     """Register the Mini App static UI and API on the existing web app."""
+    app[STATE_KEY] = _MiniAppState()
+    app.on_cleanup.append(_cleanup_metadata)
     app.router.add_get("/mini", _redirect_to_slash)
     app.router.add_get("/mini/", _index)
     app.router.add_static("/mini/static", STATIC_DIR, name="miniapp_static")
     app.router.add_get("/mini/api/me", _api_me)
     app.router.add_get("/mini/api/library", _api_library)
+    app.router.add_get("/mini/api/metadata", _api_metadata)
     app.router.add_get("/mini/api/status", _api_status)
     app.router.add_post("/mini/api/play", _api_play)
     app.router.add_post("/mini/api/ctl", _api_ctl)

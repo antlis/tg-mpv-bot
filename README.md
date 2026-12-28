@@ -506,8 +506,10 @@ server; `/mini/` itself needs no bearer token. Every `/mini/api/*` request is au
 Telegram's signed `initData` (HMAC-SHA256 using `BOT_TOKEN`, max 24h old) and the same
 `ALLOWED_USERS` allowlist as the bot; `REMOTE_PLAY_TOKEN` is not used by the Mini App. The UI shows
 now-playing status, transport/volume/seek/stop controls and a searchable, category-filtered
-playlist browser; `POST /mini/api/play` launches through the normal `player.play` path. Without
-`MINI_APP_URL`, `/mini` explains how to configure it and no menu button is registered.
+playlist browser with list/grid views, pagination, sorting and genre filtering (TMDB thumbnails
+and genres when `TMDB_API_KEY` is set); `POST /mini/api/play` launches through the normal
+`player.play` path.
+Without `MINI_APP_URL`, `/mini` explains how to configure it and no menu button is registered.
 
 ## Tests & lint
 

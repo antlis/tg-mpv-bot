@@ -52,13 +52,39 @@
     <section class="card library-card" aria-label="Library">
       <div class="library-head">
         <h2>Library</h2>
-        <span id="library-count" class="muted"></span>
+        <div class="library-tools">
+          <span id="library-count" class="muted"></span>
+          <div class="view-toggle" role="group" aria-label="Library view">
+            <button type="button" id="view-list" class="view-btn active"
+                    aria-pressed="true" aria-label="List view" title="List view">☰</button>
+            <button type="button" id="view-grid" class="view-btn"
+                    aria-pressed="false" aria-label="Grid view" title="Grid view">▦</button>
+          </div>
+        </div>
       </div>
       <input id="search" type="search" placeholder="Search movies, shows, tutorials…"
              autocomplete="off" aria-label="Search library">
       <div id="categories" class="chips" role="tablist" aria-label="Categories"></div>
+      <div class="filters-row">
+        <select id="genre-filter" aria-label="Filter by genre" hidden>
+          <option value="">All genres</option>
+        </select>
+        <select id="sort-order" aria-label="Sort library">
+          <option value="name-asc">Name A–Z</option>
+          <option value="name-desc">Name Z–A</option>
+          <option value="category">Category</option>
+          <option value="year-desc">Newest</option>
+          <option value="rating-desc">Top rated</option>
+        </select>
+        <span id="metadata-status" class="muted" hidden>Loading TMDB metadata…</span>
+      </div>
       <div id="library-list" class="list" aria-live="polite"></div>
       <div id="library-empty" class="empty" hidden>No playlists match.</div>
+      <div id="pager" class="pager" hidden>
+        <button type="button" id="page-prev" aria-label="Previous page">◀</button>
+        <span id="page-info" class="muted"></span>
+        <button type="button" id="page-next" aria-label="Next page">▶</button>
+      </div>
     </section>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

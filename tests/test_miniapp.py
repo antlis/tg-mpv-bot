@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -13,7 +14,7 @@ from urllib.parse import urlencode
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from src import commands, miniapp, player, playlists, remote
+from src import commands, metadata, miniapp, player, playlists, remote
 from src.config import Settings
 from src.mpv_ipc import MpvError, MpvNotRunning
 
@@ -246,6 +247,107 @@ async def test_library_lists_playlists_without_paths(client):
     assert playlist["category"] == "movie"
     assert playlist["subcategory"] is None
     assert "/" not in playlist["name"]
+    assert playlist["title"] == "Heat (1995)"
+    assert playlist["year"] is None
+    assert playlist["overview"] == ""
+    assert playlist["genres"] == []
+    assert playlist["rating"] is None
+    assert playlist["poster"] == ""
+    assert body["metadata_warming"] is False
+
+
+async def test_library_includes_cached_metadata_and_genres(tmp_path):
+    playlists_dir = tmp_path / "movie" / "playlists"
+    playlists_dir.mkdir(parents=True)
+    playlist_path = playlists_dir / "Heat (1995).m3u"
+    playlist_path.write_text("x\n")
+    settings = Settings(
+        bot_token=TOKEN,
+        allowed_users=[42],
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[playlists_dir],
+        state_file=tmp_path / "state.json",
+        tmdb_api_key="test-key",
+    )
+    meta = metadata.MediaMeta(
+        kind="movie",
+        title="Heat",
+        year=1995,
+        overview="A crew of thieves.",
+        poster_url="https://image.tmdb.org/t/p/w500/heat.jpg",
+        genres=("Crime", "Thriller"),
+        rating=8.3,
+    )
+    cache_file = tmp_path / "metadata_cache.json"
+    metadata._store_cache_entry(
+        cache_file,
+        str(playlist_path),
+        {
+            "version": metadata.META_VERSION,
+            "fingerprint": metadata._playlist_fingerprint(playlist_path),
+            "meta": metadata._meta_to_dict(meta),
+        },
+    )
+    async with TestClient(TestServer(remote.make_app(settings))) as client:
+        body = await (await client.get("/mini/api/library", headers=auth_headers())).json()
+        playlist = body["playlists"][0]
+        assert playlist["title"] == "Heat"
+        assert playlist["year"] == 1995
+        assert playlist["overview"] == "A crew of thieves."
+        assert playlist["genres"] == ["Crime", "Thriller"]
+        assert playlist["rating"] == 8.3
+        assert playlist["poster"] == "https://image.tmdb.org/t/p/w500/heat.jpg"
+        assert body["metadata_warming"] is False
+
+        updates = await (await client.get("/mini/api/metadata", headers=auth_headers())).json()
+        assert updates["metadata"][playlist["id"]]["genres"] == ["Crime", "Thriller"]
+        assert updates["metadata_warming"] is False
+
+
+async def test_metadata_requires_library_load(client):
+    resp = await client.get("/mini/api/metadata", headers=auth_headers())
+    assert resp.status == 409
+
+
+async def test_library_starts_background_metadata_warmup(tmp_path, monkeypatch):
+    playlists_dir = tmp_path / "movie" / "playlists"
+    playlists_dir.mkdir(parents=True)
+    (playlists_dir / "Heat (1995).m3u").write_text("x\n")
+    settings = Settings(
+        bot_token=TOKEN,
+        allowed_users=[42],
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[playlists_dir],
+        state_file=tmp_path / "state.json",
+        tmdb_api_key="test-key",
+    )
+    calls = []
+    gate = asyncio.Event()
+
+    async def fake_resolve(settings, playlist):
+        calls.append(playlist.name)
+        await gate.wait()
+
+    monkeypatch.setattr(metadata, "resolve", fake_resolve)
+    async with TestClient(TestServer(remote.make_app(settings))) as client:
+        body = await (await client.get("/mini/api/library", headers=auth_headers())).json()
+        assert body["metadata_warming"] is True
+        for _ in range(100):
+            if calls:
+                break
+            await asyncio.sleep(0.01)
+        assert calls == ["Heat (1995)"]
+
+        gate.set()
+        meta = {}
+        for _ in range(100):
+            meta = await (
+                await client.get("/mini/api/metadata", headers=auth_headers())
+            ).json()
+            if not meta["metadata_warming"]:
+                break
+            await asyncio.sleep(0.01)
+        assert meta["metadata_warming"] is False
 
 
 async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv):
