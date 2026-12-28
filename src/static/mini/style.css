@@ -62,6 +62,16 @@ button.danger { color: var(--danger); }
 }
 .user { color: var(--muted); font-size: 13px; text-align: right; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+.tab {
+  flex: 1;
+  min-height: 40px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-weight: 650;
+}
+.tab.active { background: var(--accent); color: var(--accent-text); border-color: transparent; }
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);

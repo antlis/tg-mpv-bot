@@ -58,18 +58,14 @@
       </div>
     </section>
 
-    <section class="card" aria-label="Play a link or history">
-      <h2 class="section-title">Play a link</h2>
-      <div class="url-row">
-        <input id="url-input" type="url" inputmode="url" placeholder="https://…"
-               autocomplete="off" aria-label="Video or audio URL">
-        <button type="button" id="url-play" class="accent">Play</button>
-      </div>
-      <h2 class="section-title">History</h2>
-      <div id="history-list" class="history-list"></div>
-      <div id="history-empty" class="empty" hidden>No history yet.</div>
-    </section>
+    <div class="tabs" role="tablist" aria-label="Mini App sections">
+      <button type="button" id="tab-library" class="tab active" role="tab"
+              aria-selected="true" aria-controls="panel-library">Library</button>
+      <button type="button" id="tab-history" class="tab" role="tab"
+              aria-selected="false" aria-controls="panel-history" tabindex="-1">History</button>
+    </div>
 
+    <section id="panel-library" class="tab-panel" role="tabpanel" aria-labelledby="tab-library">
     <section class="card library-card" aria-label="Library">
       <div class="library-head">
         <h2>Library</h2>
@@ -106,6 +102,21 @@
         <span id="page-info" class="muted"></span>
         <button type="button" id="page-next" aria-label="Next page">▶</button>
       </div>
+    </section>
+    </section>
+
+    <section id="panel-history" class="tab-panel" role="tabpanel" aria-labelledby="tab-history" hidden>
+      <section class="card" aria-label="Play a link or history">
+        <h2 class="section-title">Play a link</h2>
+        <div class="url-row">
+          <input id="url-input" type="url" inputmode="url" placeholder="https://…"
+                 autocomplete="off" aria-label="Video or audio URL">
+          <button type="button" id="url-play" class="accent">Play</button>
+        </div>
+        <h2 class="section-title">History</h2>
+        <div id="history-list" class="history-list"></div>
+        <div id="history-empty" class="empty" hidden>No history yet.</div>
+      </section>
     </section>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

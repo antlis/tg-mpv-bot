@@ -45,6 +45,10 @@
   const urlPlayBtn = $("url-play");
   const historyList = $("history-list");
   const historyEmpty = $("history-empty");
+  const tabLibrary = $("tab-library");
+  const tabHistory = $("tab-history");
+  const panelLibrary = $("panel-library");
+  const panelHistory = $("panel-history");
   const PLACEHOLDER_ART = "/mini/art/placeholder";
 
   let playlists = [];
@@ -95,6 +99,18 @@
     saveViewMode(viewMode);
     applyViewMode();
     renderLibrary();
+  }
+
+  function setActiveTab(tab) {
+    const isLibrary = tab !== "history";
+    tabLibrary.classList.toggle("active", isLibrary);
+    tabHistory.classList.toggle("active", !isLibrary);
+    tabLibrary.setAttribute("aria-selected", String(isLibrary));
+    tabHistory.setAttribute("aria-selected", String(!isLibrary));
+    tabLibrary.tabIndex = isLibrary ? 0 : -1;
+    tabHistory.tabIndex = isLibrary ? -1 : 0;
+    panelLibrary.hidden = !isLibrary;
+    panelHistory.hidden = isLibrary;
   }
 
   function showOutside(title, text) {
@@ -725,6 +741,8 @@
       currentPage = 1;
       renderLibrary();
     });
+    tabLibrary.addEventListener("click", () => setActiveTab("library"));
+    tabHistory.addEventListener("click", () => setActiveTab("history"));
     viewListBtn.addEventListener("click", () => setViewMode("list"));
     viewGridBtn.addEventListener("click", () => setViewMode("grid"));
     pagePrevBtn.addEventListener("click", () => {
