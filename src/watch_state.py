@@ -425,9 +425,9 @@ def _choose_entry(
         and row.position >= RESUME_MIN
         and not _is_near_end(row.position, row.duration)
     ]
-    if in_progress:
-        row = max(in_progress, key=lambda item: item.updated_at)
-        return "continue", row.media_path, row.position, row.updated_at
+    for row in sorted(in_progress, key=lambda item: item.updated_at, reverse=True):
+        if Path(row.media_path).is_file():
+            return "continue", row.media_path, row.position, row.updated_at
     watched = [row for row in by_path.values() if row.watched]
     if watched:
         last = max(
@@ -437,7 +437,11 @@ def _choose_entry(
         start = index_by_path[last.media_path]
         watched_paths = {row.media_path for row in watched}
         for path in entries[start + 1 :]:
-            if path is not None and path not in watched_paths:
+            if (
+                path is not None
+                and path not in watched_paths
+                and Path(path).is_file()
+            ):
                 return "next", path, 0.0, last.updated_at
     return None
 

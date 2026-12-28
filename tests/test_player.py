@@ -65,7 +65,7 @@ def test_launch_command_playlist_start_only_selects_entry():
     )
 
 
-def test_play_resumes_from_watch_state(tmp_path, monkeypatch):
+async def test_play_resumes_from_watch_state(tmp_path, monkeypatch):
     from src import player, watch_state
 
     playlist = tmp_path / "Show.m3u"
@@ -102,13 +102,13 @@ def test_play_resumes_from_watch_state(tmp_path, monkeypatch):
         lambda proc, sock, start: calls.setdefault("seek", (sock, start)),
     )
 
-    player.play(s, playlist)
+    await player.play(s, playlist)
     assert "--playlist-start=1" in calls["cmd"]
     assert not any(arg.startswith("--start") for arg in calls["cmd"])
     assert calls["seek"] == ("/tmp/test-mpv.sock", 300.0)
 
 
-def test_play_without_watch_state_starts_at_index_zero(tmp_path, monkeypatch):
+async def test_play_without_watch_state_starts_at_index_zero(tmp_path, monkeypatch):
     from src import player
 
     playlist = tmp_path / "Show.m3u"
@@ -133,13 +133,13 @@ def test_play_without_watch_state_starts_at_index_zero(tmp_path, monkeypatch):
         "_spawn_seek_retry",
         lambda *args: calls.setdefault("seek", args),
     )
-    player.play(s, playlist)
+    await player.play(s, playlist)
     assert not any(arg.startswith("--playlist-start") for arg in calls["cmd"])
     assert not any(arg.startswith("--start") for arg in calls["cmd"])
     assert "seek" not in calls
 
 
-def test_play_file_resumes_from_watch_state(tmp_path, monkeypatch):
+async def test_play_file_resumes_from_watch_state(tmp_path, monkeypatch):
     from src import player, watch_state
 
     movie = tmp_path / "Movie.mkv"
@@ -157,7 +157,7 @@ def test_play_file_resumes_from_watch_state(tmp_path, monkeypatch):
         "_kill_and_launch",
         lambda settings, cmd, env: calls.setdefault("cmd", cmd),
     )
-    player.play_file(s, movie, "Movie")
+    await player.play_file(s, movie, "Movie")
     assert "--start=180" in calls["cmd"]
 
 

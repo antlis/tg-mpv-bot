@@ -14,6 +14,7 @@ may not contain ``/usr/bin`` at all), so relying on it would break ``pkill`` /
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -440,15 +441,16 @@ def build_file_command(
     return cmd
 
 
-def play_file(settings: Settings, path: Path, title: str) -> None:
+async def play_file(settings: Settings, path: Path, title: str) -> None:
     """Play one local file (e.g. downloaded from a Telegram message)."""
+    db_file = watch_state.db_path(settings.state_file)
+    resume = await asyncio.to_thread(watch_state.resume_for_media, db_file, path)
     env = _hook_env(settings, str(path), title)
-    resume = watch_state.resume_for_media(
-        watch_state.db_path(settings.state_file), path
-    )
     cmd = build_file_command(settings, path, title, start=resume or None)
-    _kill_and_launch(settings, cmd, env)
-    state.record_last_played(settings.state_file, path, name=title)
+    await asyncio.to_thread(_kill_and_launch, settings, cmd, env)
+    await asyncio.to_thread(
+        state.record_last_played, settings.state_file, path, name=title
+    )
 
 
 def search_youtube(settings: Settings, query: str, n: int = 5) -> list[dict]:
@@ -1071,22 +1073,21 @@ def _kill_and_launch(
     return proc
 
 
-def play(settings: Settings, playlist: Path) -> None:
+async def play(settings: Settings, playlist: Path) -> None:
     """Stop any current mpv, run hooks around a detached launch of ``playlist``."""
     db_file = watch_state.db_path(settings.state_file)
-    target = watch_state.resume_target(db_file, playlist)
+    target = await asyncio.to_thread(watch_state.resume_target, db_file, playlist)
     start_index = target.index if target is not None else None
     start_pos = target.position if target is not None else 0.0
     env = _hook_env(settings, str(playlist), playlist.stem)
-    proc = _kill_and_launch(
-        settings,
-        build_launch_command(settings, playlist, playlist_start=start_index),
-        env,
-    )
+    cmd = build_launch_command(settings, playlist, playlist_start=start_index)
+    proc = await asyncio.to_thread(_kill_and_launch, settings, cmd, env)
     if start_pos > 0:
         # local files load quickly; reuse the pipe resume retry to land the seek
         _spawn_seek_retry(proc, settings.mpv_socket, start_pos)
-    state.record_last_played(settings.state_file, playlist)  # for /last
+    await asyncio.to_thread(
+        state.record_last_played, settings.state_file, playlist
+    )  # for /last
 
 
 def _log_file(name: str):

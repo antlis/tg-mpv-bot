@@ -125,6 +125,24 @@ def test_next_up_starts_after_most_recently_watched_entry(tmp_path):
     assert watch_state.resume_target(db, show) is None
 
 
+def test_deleted_in_progress_episode_does_not_block_next_up(tmp_path):
+    db = _db(tmp_path)
+    episodes = [_episode(tmp_path, f"Show S01E0{i}") for i in (1, 2, 3)]
+    show = _playlist(tmp_path, "Show", episodes)
+    watch_state.mark_watched(db, episodes[0], show)
+    watch_state.record_progress(db, episodes[1], 200.0, 1000.0, show)
+    episodes[1].unlink()
+
+    target = watch_state.resume_target(db, show)
+    assert target is not None
+    assert target.index == 2
+    assert target.media_path == str(episodes[2].resolve())
+    entries = watch_state.continue_watching(db)
+    assert len(entries) == 1
+    assert entries[0].kind == "next"
+    assert entries[0].media_path == str(episodes[2].resolve())
+
+
 def test_continue_watching_builds_continue_and_next_up_rows(tmp_path, monkeypatch):
     db = _db(tmp_path)
     movie = _episode(tmp_path, "Some Movie")
