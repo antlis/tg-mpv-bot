@@ -138,6 +138,18 @@ def _playlist_entries(playlist_path: Path) -> list[str | None]:
     return [_entry_path(entry, playlist_path.parent) for entry in raw]
 
 
+def playlist_contains(playlist_path: str | Path, media_path: str | Path) -> bool:
+    """Whether ``media_path`` resolves to an entry of the playlist."""
+    playlist = _local_path(playlist_path)
+    media = _local_path(media_path)
+    if playlist is None or media is None:
+        return False
+    path = Path(playlist)
+    if not path.is_file():
+        return False
+    return media in [entry for entry in _playlist_entries(path) if entry is not None]
+
+
 @contextmanager
 def _connection(db_file: Path):
     path = Path(db_file)

@@ -1486,10 +1486,7 @@ async def cb_ctl(query: CallbackQuery) -> None:
         if err or not media_path:
             await query.answer(err or "Nothing playing", show_alert=True)
             return
-        target = state.active_local_target(get_settings().state_file, str(media_path))
-        watched = await asyncio.to_thread(
-            watch_state.toggle_watched, _watch_db(), str(media_path), target
-        )
+        watched = await asyncio.to_thread(_toggle_watched_state, str(media_path))
         if watched is None:
             await query.answer("Only local media has watch state", show_alert=True)
             return
@@ -1541,6 +1538,11 @@ def _continue_label() -> str | None:
 
 def _watch_db() -> Path:
     return watch_state.db_path(get_settings().state_file)
+
+
+def _toggle_watched_state(media_path: str) -> bool | None:
+    target = state.active_local_target(get_settings().state_file, media_path)
+    return watch_state.toggle_watched(_watch_db(), media_path, target)
 
 
 async def _watched_for_path(media_path: str | None) -> bool | None:

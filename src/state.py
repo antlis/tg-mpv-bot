@@ -151,7 +151,15 @@ def active_local_target(
         return None
     target = Path(entries[0].target)
     if target.suffix.lower() == ".m3u":
-        return str(target)
+        if media_path is None:
+            return None
+        from .watch_state import playlist_contains
+
+        return (
+            str(target)
+            if playlist_contains(target, media_path)
+            else None
+        )
     if media_path is not None:
         try:
             if target.resolve() == Path(media_path).resolve():

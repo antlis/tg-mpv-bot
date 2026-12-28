@@ -119,8 +119,26 @@ def _playback_info(settings: Settings) -> dict | None:
         return None
 
 
-def _watch_playlist_target(settings: Settings, media_path: str | None) -> str | None:
-    return state.active_local_target(settings.state_file, media_path)
+def _record_local_progress(
+    settings: Settings, media_path: str, position: float, duration: object
+) -> None:
+    target = state.active_local_target(settings.state_file, media_path)
+    watch_state.record_progress(
+        watch_state.db_path(settings.state_file),
+        media_path,
+        position,
+        duration,
+        target,
+    )
+
+
+def _mark_local_watched(settings: Settings, media_path: str) -> None:
+    target = state.active_local_target(settings.state_file, media_path)
+    watch_state.mark_watched(
+        watch_state.db_path(settings.state_file),
+        media_path,
+        target,
+    )
 
 
 async def _checkpoint_position(settings: Settings) -> None:
@@ -135,12 +153,7 @@ async def _checkpoint_position(settings: Settings) -> None:
     path = info["path"]
     if isinstance(path, str) and path:
         await asyncio.to_thread(
-            watch_state.record_progress,
-            watch_state.db_path(settings.state_file),
-            path,
-            float(pos),
-            info["duration"],
-            _watch_playlist_target(settings, path),
+            _record_local_progress, settings, path, float(pos), info["duration"]
         )
 
 
@@ -148,12 +161,7 @@ async def _mark_current_watched(settings: Settings, media_path: str | None) -> N
     """Mark a finished local file watched (called on natural EOF)."""
     if not media_path:
         return
-    await asyncio.to_thread(
-        watch_state.mark_watched,
-        watch_state.db_path(settings.state_file),
-        media_path,
-        _watch_playlist_target(settings, media_path),
-    )
+    await asyncio.to_thread(_mark_local_watched, settings, media_path)
 
 
 async def run(bot: Bot, settings: Settings) -> None:

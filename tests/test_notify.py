@@ -66,11 +66,14 @@ def _settings(tmp_path):
 def test_active_local_target_prefers_playlist_and_matches_file(tmp_path):
     sf = tmp_path / "state.json"
     playlist = tmp_path / "Show.m3u"
-    playlist.write_text("x\n")
     media = tmp_path / "Show S01E01.mkv"
     media.write_bytes(b"x")
+    playlist.write_text(f"{media}\n")
     state.record_last_played(sf, playlist)
     assert state.active_local_target(sf, str(media)) == str(playlist)
+    other = tmp_path / "Other.mkv"
+    other.write_bytes(b"x")
+    assert state.active_local_target(sf, str(other)) is None
     state.record_last_played(sf, media, name="Episode")
     assert state.active_local_target(sf, str(media)) == str(media)
     state.record_last_played(sf, "https://example.com/v", name="Video")
@@ -80,7 +83,7 @@ def test_active_local_target_prefers_playlist_and_matches_file(tmp_path):
 async def test_checkpoint_position_records_url_and_watch_state(tmp_path, monkeypatch):
     settings = _settings(tmp_path)
     playlist = tmp_path / "Show.m3u"
-    playlist.write_text("x\n")
+    playlist.write_text("/videos/Show S01E01.mkv\n")
     state.record_last_played(settings.state_file, playlist)
 
     class FakeClient:
@@ -141,7 +144,7 @@ async def test_checkpoint_ignores_url_or_zero_position(tmp_path, monkeypatch):
 async def test_mark_current_watched_uses_playlist_target(tmp_path, monkeypatch):
     settings = _settings(tmp_path)
     playlist = tmp_path / "Show.m3u"
-    playlist.write_text("x\n")
+    playlist.write_text("/videos/Show S01E01.mkv\n")
     state.record_last_played(settings.state_file, playlist)
     calls = []
     monkeypatch.setattr(
