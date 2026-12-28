@@ -163,11 +163,25 @@ button.danger { color: var(--danger); }
 .history-list { display: flex; flex-direction: column; gap: 7px; }
 .history-item {
   display: flex;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+}
+.history-play {
+  display: flex;
   align-items: center;
   gap: 10px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   text-align: left;
   padding: 8px 10px;
+  background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+}
+.history-remove {
+  flex: 0 0 auto;
+  min-width: 42px;
+  padding: 8px;
+  color: var(--danger);
   background: color-mix(in srgb, var(--bg) 55%, var(--surface));
 }
 .history-thumb {

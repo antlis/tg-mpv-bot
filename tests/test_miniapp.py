@@ -513,6 +513,32 @@ async def test_history_lists_safe_entries_and_replays(client, tmp_path, monkeypa
     assert file_calls == [(media, "Heat")]
 
 
+async def test_history_delete_persists(client):
+    settings = client.server.app[miniapp.SETTINGS_KEY]
+    state.record_last_played(settings.state_file, "https://example.com/keep", name="Keep")
+    state.record_last_played(settings.state_file, "https://example.com/remove", name="Remove")
+
+    body = await (await client.get("/mini/api/history", headers=auth_headers())).json()
+    target = next(item for item in body["history"] if item["name"] == "Remove")
+    resp = await client.post(
+        "/mini/api/history/delete",
+        json={"history_id": target["id"]},
+        headers=auth_headers(),
+    )
+    assert resp.status == 200
+    assert (await resp.json()) == {"ok": True}
+
+    body = await (await client.get("/mini/api/history", headers=auth_headers())).json()
+    assert [item["name"] for item in body["history"]] == ["Keep"]
+
+    resp = await client.post(
+        "/mini/api/history/delete",
+        json={"history_id": "missing"},
+        headers=auth_headers(),
+    )
+    assert resp.status == 400
+
+
 async def test_play_url_validates_and_launches(client, monkeypatch):
     calls = []
     monkeypatch.setattr(player, "play_url", lambda settings, url, progress, start: calls.append((url, start)) or "Title")

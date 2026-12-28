@@ -384,6 +384,19 @@
     return playRequest({ id }, title);
   }
 
+  async function removeHistory(item) {
+    try {
+      await api("api/history/delete", {
+        method: "POST",
+        body: JSON.stringify({ history_id: item.id }),
+      });
+      toast("Removed from history");
+      await refreshHistory();
+    } catch (err) {
+      toast(err.message || "Remove failed", true);
+    }
+  }
+
   async function refreshHistory() {
     try {
       const data = await api("api/history");
@@ -395,9 +408,11 @@
     historyList.replaceChildren();
     historyEmpty.hidden = historyItems.length > 0;
     historyItems.forEach((item) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "history-item";
+      const row = document.createElement("div");
+      row.className = "history-item";
+      const play = document.createElement("button");
+      play.type = "button";
+      play.className = "history-play";
       if (item.thumb) {
         const img = document.createElement("img");
         img.className = "history-thumb";
@@ -407,7 +422,7 @@
         img.addEventListener("error", () => {
           img.src = PLACEHOLDER_ART;
         });
-        button.appendChild(img);
+        play.appendChild(img);
       }
       const copy = document.createElement("span");
       copy.className = "history-copy";
@@ -419,11 +434,21 @@
       const kind = item.kind === "url" ? "Link" : item.kind === "playlist" ? "Playlist" : "File";
       meta.textContent = item.pos > 0 ? `${kind} · resume ${formatTime(item.pos)}` : kind;
       copy.append(name, meta);
-      button.appendChild(copy);
-      button.addEventListener("click", () => {
+      play.appendChild(copy);
+      play.addEventListener("click", () => {
         playRequest({ history_id: item.id }, item.name || item.url);
       });
-      historyList.appendChild(button);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "history-remove";
+      remove.textContent = "✕";
+      remove.title = "Remove from history";
+      remove.setAttribute("aria-label", `Remove ${name.textContent} from history`);
+      remove.addEventListener("click", () => {
+        removeHistory(item);
+      });
+      row.append(play, remove);
+      historyList.appendChild(row);
     });
   }
 

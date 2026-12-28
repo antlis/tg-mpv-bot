@@ -218,5 +218,12 @@ def active_local_target(
 def delete_history_entry(state_file: Path, target: str) -> None:
     """Remove one entry from the watch history by target URL/path."""
     doc = _read_doc(state_file)
-    doc["history"] = [e for e in doc.get("history", []) if e.get("target") != target]
+    entries = doc.get("history") or []
+    if not entries and doc.get("last_played"):
+        entries = [{"target": doc["last_played"], "at": doc.get("at", 0)}]
+    doc["history"] = [
+        e for e in entries if isinstance(e, dict) and e.get("target") != target
+    ]
+    doc.pop("last_played", None)
+    doc.pop("at", None)
     _write_doc(state_file, doc)

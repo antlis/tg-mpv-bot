@@ -933,6 +933,36 @@ async def _api_history(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "history": items})
 
 
+async def _api_history_delete(request: web.Request) -> web.Response:
+    settings = _settings(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        return _error(400, "expected a JSON object")
+    if not isinstance(body, dict):
+        return _error(400, "expected a JSON object")
+    history_id = body.get("history_id")
+    if not isinstance(history_id, str) or not history_id:
+        return _error(400, "history_id must be a non-empty string")
+    try:
+        entries = await asyncio.to_thread(state.history, settings.state_file)
+    except Exception:
+        logger.exception("Mini App history read failed")
+        return _error(500, "history unavailable")
+    entry = next((e for e in entries if _history_id(e.target) == history_id), None)
+    if entry is None:
+        return _error(400, "unknown history id")
+    try:
+        await asyncio.to_thread(
+            state.delete_history_entry, settings.state_file, entry.target
+        )
+    except Exception:
+        logger.exception("Mini App history delete failed")
+        return _error(500, "history delete failed")
+    logger.info("Mini App history removed from %s: %s", request.remote, entry.name)
+    return web.json_response({"ok": True})
+
+
 async def _api_art(request: web.Request) -> web.StreamResponse:
     settings = _settings(request)
     token = request.match_info.get("token", "")
@@ -985,6 +1015,7 @@ def add_routes(app: web.Application) -> None:
     app.router.add_get("/mini/api/metadata", _api_metadata)
     app.router.add_get("/mini/api/status", _api_status)
     app.router.add_get("/mini/api/history", _api_history)
+    app.router.add_post("/mini/api/history/delete", _api_history_delete)
     app.router.add_post("/mini/api/play", _api_play)
     app.router.add_post("/mini/api/ctl", _api_ctl)
     app.router.add_get("/mini/art/{token}", _api_art)
