@@ -353,7 +353,7 @@ _AUTH_HTML = """<!doctype html>
       if (tg.ready) tg.ready();
       login({init_data: tg.initData});
     } else {
-      hint.textContent = "Open /mini in the bot and tap \"Open in browser\", or paste the token from that link.";
+      hint.textContent = 'Open /mini in the bot and tap "Open in browser", or paste the token from that link.';
       form.hidden = false;
     }
   })();
