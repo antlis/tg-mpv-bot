@@ -52,13 +52,15 @@ where you left off.
 Because it's Telegram, the "remote" works from anywhere — same couch or other
 side of the world — with no ports forwarded, no VPN, no local network setup:
 the bot makes only outbound connections (unless you opt in to the
-[remote play API](#remote-play-api)). `ALLOWED_USERS` keeps it yours.
+[remote play API](#remote-play-api) or the [Telegram Mini App](#telegram-mini-app)).
+`ALLOWED_USERS` keeps it yours.
 
 ## Commands
 
 | Command | Description |
 |---------|-------------|
 | `/library` | Browse playlists with inline buttons (by category), or tap 🔍 Search and reply with a title |
+| `/mini` (`/app`) | Open the Telegram Mini App — mobile library browser + remote control (requires `MINI_APP_URL`) |
 | `/play <query>` | Search & play by name or number |
 | `/mpv <query>` | Alias for `/play` |
 | `/search [category] <text>` | List all matching playlists as play buttons (e.g. `/search tutorials docker`) |
@@ -407,6 +409,7 @@ Only `BOT_TOKEN` is required.
 | `YTDL_UPDATE_DAYS` | `0` | If >0, auto-update yt-dlp every N days (recommended: `7`) and report version bumps in chat |
 | `REMOTE_PLAY_TOKEN` | *(none, API off)* | Turns on the [remote play API](#remote-play-api) and is the bearer token it requires |
 | `REMOTE_PLAY_BIND` | `127.0.0.1:8085` | `host:port` the remote play API listens on (a LAN or Tailscale address to reach it from other machines) |
+| `MINI_APP_URL` | *(none, off)* | Public HTTPS URL of the Mini App page (ending in `/mini/`, behind an HTTPS reverse proxy); `/mini` sends a WebApp button and bot startup registers a persistent chat menu button |
 | `TMDB_API_KEY` | *(none, metadata off)* | Free TMDB v3 API key for movie/show/cartoon posters, descriptions, cast, genres, rating and runtime (cached in the state directory) |
 | `OPENSUBTITLES_API_KEY` / `OPENSUBTITLES_USERNAME` / `OPENSUBTITLES_PASSWORD` | *(none, off)* | OpenSubtitles REST credentials (consumer API key + site login) enabling `/sub <lang>` to fetch subtitles for local media, cached under `<state dir>/subtitles/`; all three required |
 | `STATE_FILE` | `~/.local/state/tg-mpv-bot/state.json` | Watch history / notification target |
@@ -483,6 +486,28 @@ Keep the token private (it is a password for your TV), and don't
 expose the port to the internet: bind it to a LAN or Tailscale address, or leave it on localhost and
 reach it through an SSH tunnel (`ssh -L 8085:127.0.0.1:8085 tv-box`).
 
+## Telegram Mini App
+
+Optional mobile web UI for browsing the library and controlling playback — open it from Telegram
+with `/mini` (alias `/app`) or the persistent menu button. It is served by the same aiohttp server
+as the [remote play API](#remote-play-api).
+
+```bash
+# Public HTTPS URL ending in /mini/ — your reverse proxy terminates TLS
+MINI_APP_URL=https://bot.example.com/mini/
+REMOTE_PLAY_BIND=127.0.0.1:8085   # still the bot's only listening socket
+```
+
+Point an HTTPS reverse proxy (Caddy, nginx, Tailscale Serve, …) at `http://127.0.0.1:8085`,
+forwarding `/mini/` (including `/mini/static/` and `/mini/api/`). Telegram requires HTTPS for Web
+App buttons. Setting `MINI_APP_URL` — with or without `REMOTE_PLAY_TOKEN` — starts the aiohttp
+server; `/mini/` itself needs no bearer token. Every `/mini/api/*` request is authenticated with
+Telegram's signed `initData` (HMAC-SHA256 using `BOT_TOKEN`, max 24h old) and the same
+`ALLOWED_USERS` allowlist as the bot; `REMOTE_PLAY_TOKEN` is not used by the Mini App. The UI shows
+now-playing status, transport/volume/seek/stop controls and a searchable, category-filtered
+playlist browser; `POST /mini/api/play` launches through the normal `player.play` path. Without
+`MINI_APP_URL`, `/mini` explains how to configure it and no menu button is registered.
+
 ## Tests & lint
 
 ```bash
@@ -502,6 +527,8 @@ uv run ruff check .
 | `src/playlists.py` | Playlist discovery, query matching, on-disk validation |
 | `src/player.py` | Launch mpv (pkill + pre/post-play hooks + detached spawn) |
 | `src/remote.py` | Remote play API: `POST /play`, `GET /status`, `POST /ctl` behind a bearer token (off unless `REMOTE_PLAY_TOKEN` is set) |
+| `src/miniapp.py` | Telegram Mini App: `/mini/` UI + authenticated JSON API (Telegram `initData` + `ALLOWED_USERS`) |
+| `src/static/mini/` | Mini App static HTML/CSS/JS (no build step) |
 | `src/remote_queue.py` | The queue behind `POST /play` with `urls`: starts the next link when mpv ends one |
 | `src/keyboards.py` | Inline-keyboard builders for browsing and watch history |
 | `src/state.py` | Watch history state (JSON) — record, query, delete entries |

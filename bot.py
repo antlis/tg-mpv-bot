@@ -21,10 +21,12 @@ from aiogram.types import (
     BotCommandScopeDefault,
     CallbackQuery,
     ErrorEvent,
+    MenuButtonWebApp,
     Message,
+    WebAppInfo,
 )
 
-from src import lock, remote
+from src import lock, miniapp, remote
 from src.commands import router
 from src.config import get_settings
 from src.iptv import iptv_router
@@ -36,6 +38,7 @@ logger = logging.getLogger("tg-mpv-bot")
 def _build_menu() -> list[BotCommand]:
     return [
         BotCommand(command="library", description="Browse playlists with buttons"),
+        BotCommand(command="mini", description="Open the Mini App"),
         BotCommand(command="play", description="Play a playlist by name or number"),
         BotCommand(command="search", description="Search playlists (optionally by category)"),
         BotCommand(command="last", description="Resume the last-played playlist/stream"),
@@ -180,6 +183,22 @@ async def main() -> None:
         )
     except Exception as exc:
         logger.warning("set_my_commands failed (skipping): %s", exc)
+
+    if miniapp.is_https_url(settings.mini_app_url):
+        try:
+            await asyncio.wait_for(
+                bot.set_chat_menu_button(
+                    menu_button=MenuButtonWebApp(
+                        text="Library",
+                        web_app=WebAppInfo(url=settings.mini_app_url),
+                    )
+                ),
+                timeout=15,
+            )
+        except Exception as exc:
+            logger.warning("set_chat_menu_button failed (skipping): %s", exc)
+    elif settings.mini_app_url:
+        logger.warning("MINI_APP_URL must be an HTTPS URL — Mini App menu button skipped")
 
     if settings.scan_interval_min > 0:
         asyncio.create_task(_scan_loop(settings))

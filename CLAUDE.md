@@ -138,9 +138,13 @@ Telegram ─▶ bot.py ─▶ src/commands ─┤
   `repair_playlists` (re-point missing entries by unique basename, prune the rest, `.m3u.bak` backup)
   behind `/fix`.
 - `src/lock.py` — `acquire(path)` exclusive `flock`; raises `AlreadyRunning` if a second instance starts.
+- `src/miniapp.py` + `src/static/mini/` — optional **Telegram Mini App** UI at `/mini/` and JSON API
+  (`/mini/api/me|library|status|play|ctl`) served by the same aiohttp app. Authenticated with Telegram
+  WebApp `initData` HMAC using `BOT_TOKEN` plus `ALLOWED_USERS`; `MINI_APP_URL` enables the server,
+  `/mini` command, and persistent chat menu button. `MINI_APP_URL` does not use `REMOTE_PLAY_TOKEN`.
 - `src/remote.py` — the **remote play API** (`POST /play`, `GET /status`, `POST /ctl`; aiohttp), started
-  from `bot.py:main()` only when `REMOTE_PLAY_TOKEN` is set. It is the one listening socket in the bot, so:
-  one bearer-token middleware guards every route (`hmac.compare_digest`), default bind `127.0.0.1:8085`
+  from `bot.py:main()` for `REMOTE_PLAY_TOKEN` or `MINI_APP_URL`. It is the one listening socket in the bot, so:
+  one bearer-token middleware guards every remote route (`hmac.compare_digest`; `/mini` uses signed Telegram initData), default bind `127.0.0.1:8085`
   (`REMOTE_PLAY_BIND`), `http(s)` URLs only (mpv also opens files, `ytdl://`, `edl://`), one launch at a
   time (`_play_lock`), unexpected errors never echoed. `/play` calls `player.play_url` (so hooks, history
   and resume match a Telegram link) and answers when playback has started. `/status` answers with

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>tg-mpv-bot</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+  <main id="app" hidden>
+    <header class="topbar">
+      <div>
+        <div class="eyebrow">tg-mpv-bot</div>
+        <h1>Library &amp; remote</h1>
+      </div>
+      <div id="user-name" class="user"></div>
+    </header>
+
+    <section class="card player-card" aria-label="Now playing">
+      <div class="now-head">
+        <div class="now-copy">
+          <div class="eyebrow">Now playing</div>
+          <div id="now-title" class="now-title">Nothing playing</div>
+          <div id="now-sub" class="muted"></div>
+        </div>
+        <span id="now-status" class="badge">Idle</span>
+      </div>
+      <div class="progress-wrap">
+        <input id="seek" type="range" min="0" max="1000" value="0" step="1"
+               aria-label="Seek" disabled>
+      </div>
+      <div class="time-row">
+        <span id="now-position">0:00</span>
+        <span id="now-duration">0:00</span>
+      </div>
+      <div class="controls primary">
+        <button type="button" data-ctl="prev" aria-label="Previous">⏮</button>
+        <button type="button" data-ctl="back">−10s</button>
+        <button type="button" id="toggle-btn" data-ctl="toggle" class="accent">⏸</button>
+        <button type="button" data-ctl="fwd">+30s</button>
+        <button type="button" data-ctl="next" aria-label="Next">⏭</button>
+      </div>
+      <div class="controls secondary">
+        <button type="button" data-ctl="volup">🔊 +</button>
+        <button type="button" data-ctl="voldown">🔉 −</button>
+        <button type="button" data-ctl="mute">🔇 Mute</button>
+        <button type="button" data-ctl="stop" class="danger">⏹ Stop</button>
+      </div>
+    </section>
+
+    <section class="card library-card" aria-label="Library">
+      <div class="library-head">
+        <h2>Library</h2>
+        <span id="library-count" class="muted"></span>
+      </div>
+      <input id="search" type="search" placeholder="Search movies, shows, tutorials…"
+             autocomplete="off" aria-label="Search library">
+      <div id="categories" class="chips" role="tablist" aria-label="Categories"></div>
+      <div id="library-list" class="list" aria-live="polite"></div>
+      <div id="library-empty" class="empty" hidden>No playlists match.</div>
+    </section>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </main>
+
+  <section id="outside" class="outside" hidden>
+    <h1 id="outside-title">Open inside Telegram</h1>
+    <p id="outside-text">This Mini App only works when launched from the bot chat with <code>/mini</code>.</p>
+  </section>
+
+  <script src="static/app.js"></script>
+</body>
+</html>

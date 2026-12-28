@@ -26,7 +26,7 @@ from typing import Any
 
 from aiohttp import web
 
-from src import player, remote_queue
+from src import miniapp, player, remote_queue
 from src.config import Settings
 from src.mpv_ipc import CTL_ACTIONS, MpvClient, MpvError, MpvNotRunning
 
@@ -47,6 +47,8 @@ def _error(status: int, message: str) -> web.Response:
 
 
 def _authorized(request: web.Request, token: str) -> bool:
+    if not token:
+        return False
     header = request.headers.get("Authorization", "")
     scheme, _, given = header.partition(" ")
     return scheme.lower() == "bearer" and hmac.compare_digest(given.strip().encode(), token.encode())
@@ -56,7 +58,9 @@ def _authorized(request: web.Request, token: str) -> bool:
 async def _require_token(
     request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
 ) -> web.StreamResponse:
-    """Every route is bearer-token gated; 401 without it, before anything runs."""
+    """Every remote route is bearer-token gated; Mini App routes use Telegram initData."""
+    if miniapp.is_miniapp_path(request.path):
+        return await handler(request)
     settings = request.app[SETTINGS_KEY]
     if not _authorized(request, settings.remote_play_token):
         logger.warning(
@@ -169,20 +173,59 @@ async def _queue_add(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "count": total})
 
 
-async def _status(request: web.Request) -> web.Response:
-    settings = request.app[SETTINGS_KEY]
+async def current_status(settings: Settings) -> dict[str, Any]:
+    """Current player status plus queue snapshot; raises MpvNotRunning when down."""
     queue = remote_queue.current()
     try:
         status = await asyncio.to_thread(_client(settings).read_status)
     except MpvNotRunning:
         if queue is None:
-            return _error(503, "mpv is not running")
+            raise
         # Between two items of a queue: still going, the next one is starting.
-        return web.json_response({"ok": True, "playing": False, "title": queue.title, "queue": queue.snapshot()})
+        return {"playing": False, "title": queue.title, "queue": queue.snapshot()}
+    return {**status, "queue": queue.snapshot() if queue else None}
+
+
+async def _status(request: web.Request) -> web.Response:
+    settings = request.app[SETTINGS_KEY]
+    try:
+        body = await current_status(settings)
+    except MpvNotRunning:
+        return _error(503, "mpv is not running")
     except Exception:
         logger.exception("Remote status failed")
         return _error(500, "status failed")
-    return web.json_response({"ok": True, **status, "queue": queue.snapshot() if queue else None})
+    return web.json_response({"ok": True, **body})
+
+
+def parse_ctl_request(body: Any) -> tuple[str, float | None]:
+    """Validate a ``POST /ctl`` body; returns ``(action, seek_position)``."""
+    if not isinstance(body, dict):
+        raise ValueError("expected a JSON object")
+    action = body.get("action")
+    if action == "seek":  # takes an argument, so it is not in the parameterless panel table
+        position = body.get("position")
+        if not _is_seconds(position):
+            raise ValueError("position must be a number of seconds")
+        return "seek", float(position)
+    if isinstance(action, str) and action in CTL_ACTIONS:
+        return action, None
+    valid = ", ".join(sorted([*CTL_ACTIONS, "seek"]))
+    raise ValueError(f"action must be one of: {valid}")
+
+
+async def execute_ctl(settings: Settings, action: str, position: float | None = None) -> None:
+    """Run a validated control action against mpv."""
+    if action == "stop":
+        remote_queue.cancel()  # stopping is not the end of one item
+    if action == "seek":
+        position = 0.0 if position is None else position
+
+        def run(c: MpvClient) -> None:
+            c.seek_absolute(float(position))
+    else:
+        run = CTL_ACTIONS[action]
+    await asyncio.to_thread(run, _client(settings))
 
 
 async def _ctl(request: web.Request) -> web.Response:
@@ -191,27 +234,13 @@ async def _ctl(request: web.Request) -> web.Response:
         body = await request.json()
     except ValueError:
         return _error(400, "expected a JSON object")
-    if not isinstance(body, dict):
-        return _error(400, "expected a JSON object")
-    action = body.get("action")
-    if action == "seek":  # takes an argument, so it is not in the parameterless panel table
-        position = body.get("position")
-        if not _is_seconds(position):
-            return _error(400, "position must be a number of seconds")
-
-        def run(c: MpvClient) -> None:
-            c.seek_absolute(float(position))
-
-    elif isinstance(action, str) and action in CTL_ACTIONS:
-        run = CTL_ACTIONS[action]
-    else:
-        valid = ", ".join(sorted([*CTL_ACTIONS, "seek"]))
-        return _error(400, f"action must be one of: {valid}")
-    if action == "stop":
-        remote_queue.cancel()  # stopping is not the end of one item
+    try:
+        action, position = parse_ctl_request(body)
+    except ValueError as exc:
+        return _error(400, str(exc))
     logger.info("Remote ctl from %s: %s", request.remote, action)
     try:
-        await asyncio.to_thread(run, _client(settings))
+        await execute_ctl(settings, action, position)
     except MpvNotRunning:
         return _error(503, "mpv is not running")
     except MpvError as exc:
@@ -222,26 +251,36 @@ async def _ctl(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "action": action})
 
 
+def enabled(settings: Settings) -> bool:
+    """Whether the web server should listen (remote API or Mini App configured)."""
+    return bool(settings.remote_play_token or settings.mini_app_url)
+
+
 def make_app(settings: Settings) -> web.Application:
-    app = web.Application(client_max_size=remote_queue.MAX_ITEMS * (MAX_URL_LEN + 16), middlewares=[_require_token])
+    app = web.Application(
+        client_max_size=remote_queue.MAX_ITEMS * (MAX_URL_LEN + 16),
+        middlewares=[_require_token, miniapp.auth_middleware],
+    )
     app[SETTINGS_KEY] = settings
     app.router.add_post("/play", _play)
     app.router.add_get("/status", _status)
     app.router.add_post("/ctl", _ctl)
     app.router.add_post("/queue", _queue_add)
+    miniapp.add_routes(app)
     return app
 
 
 async def start(settings: Settings) -> web.AppRunner | None:
-    """Start the API when it is enabled; the runner (for cleanup) or None."""
-    if not settings.remote_play_token:
+    """Start the API/Mini App server when enabled; the runner (for cleanup) or None."""
+    if not enabled(settings):
         return None
     runner = web.AppRunner(make_app(settings))
     await runner.setup()
     host, _, port = settings.remote_play_bind.rpartition(":")
     await web.TCPSite(runner, host or "127.0.0.1", int(port)).start()
     logger.info(
-        "Remote play API on %s (POST /play, POST /queue, GET /status, POST /ctl, bearer token)",
+        "Web server on %s (remote API bearer token%s)",
         settings.remote_play_bind,
+        ", Mini App at /mini/" if settings.mini_app_url else "",
     )
     return runner

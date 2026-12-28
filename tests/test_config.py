@@ -66,6 +66,7 @@ def test_get_settings_reads_env(monkeypatch):
     monkeypatch.setenv("OPENSUBTITLES_API_KEY", "os-key")
     monkeypatch.setenv("OPENSUBTITLES_USERNAME", "os-user")
     monkeypatch.setenv("OPENSUBTITLES_PASSWORD", "os-pass")
+    monkeypatch.setenv("MINI_APP_URL", "https://bot.example/mini/")
     get_settings.cache_clear()
     s = get_settings()
     assert s.bot_token == "tok"
@@ -80,6 +81,7 @@ def test_get_settings_reads_env(monkeypatch):
     assert s.opensubtitles_username == "os-user"
     assert s.opensubtitles_password == "os-pass"
     assert s.subtitles_enabled is True
+    assert s.mini_app_url == "https://bot.example/mini/"
     get_settings.cache_clear()
 
 

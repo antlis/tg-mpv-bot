@@ -215,3 +215,4 @@ def test_menu_lists_only_registered_commands():
     registered = set(_registered_commands())
     menu = {c.command for c in bot._build_menu()}
     assert menu <= registered, f"menu lists unregistered: {sorted(menu - registered)}"
+    assert "mini" in menu

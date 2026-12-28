@@ -3,6 +3,14 @@
 Notable changes to **tg-mpv-bot**. Format based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+### Added
+- **Telegram Mini App** (optional `MINI_APP_URL`): `/mini` opens a mobile web UI served at `/mini/`
+  by the existing aiohttp server. Browse/search the library, play playlists, see now playing and use
+  transport/volume/seek/stop controls. API requests authenticate with Telegram `initData`
+  (HMAC-SHA256 with `BOT_TOKEN`) and enforce `ALLOWED_USERS`; an HTTPS reverse proxy is required.
+  Without `MINI_APP_URL`, `/mini` explains how to configure it and no menu button is registered.
+
 ## [1.18.0] — 2026-12-28
 ### Added
 - **Richer TMDB media details**: matched movie/show cards and now-playing panels also show
