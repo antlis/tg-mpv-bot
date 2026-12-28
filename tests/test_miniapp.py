@@ -442,7 +442,7 @@ async def test_menu_button_sync_sets_and_resets_stale_web_app(tmp_path):
     assert default_bot.calls == []
 
     other_library = MenuButtonWebApp(
-        text="Library", web_app=WebAppInfo(url="https://bot.example/shop/")
+        text="Library", web_app=WebAppInfo(url="https://other.example/mini/")
     )
     other_bot = FakeBot(current=other_library)
     await bot._sync_menu_button(other_bot, "", state_file)

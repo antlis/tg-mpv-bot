@@ -111,10 +111,9 @@ async def _sync_menu_button(bot: Bot, mini_app_url: str, state_file: Path) -> No
         if not isinstance(current, MenuButtonWebApp):
             return
         saved = state.mini_app_menu_button(state_file)
-        if saved is not None:
-            if current.text != saved["text"] or current.web_app.url != saved["url"]:
-                return
-        elif current.text != MENU_BUTTON_TEXT or not miniapp.is_mini_app_url(current.web_app.url):
+        if saved is None:
+            return
+        if current.text != saved["text"] or current.web_app.url != saved["url"]:
             return
         await asyncio.wait_for(
             bot.set_chat_menu_button(menu_button=MenuButtonDefault()),
