@@ -445,8 +445,15 @@ async def test_resolve_fetches_and_caches_details(tmp_path, monkeypatch):
     assert entry["meta"]["cast"] == ["Leonardo DiCaprio", "Joseph Gordon-Levitt"]
 
 
-async def test_resolve_detail_failure_keeps_base_metadata(tmp_path, monkeypatch):
+async def test_resolve_detail_failure_keeps_base_metadata_and_retries(
+    tmp_path, monkeypatch
+):
+    searches = []
+    detail_calls = []
+    details_available = [False]
+
     async def fake_search(kind, title, year, api_key):
+        searches.append(kind)
         return [
             metadata.MediaMeta(
                 kind="movie",
@@ -458,16 +465,38 @@ async def test_resolve_detail_failure_keeps_base_metadata(tmp_path, monkeypatch)
             )
         ]
 
-    async def fail_details(kind, tmdb_id, api_key):
-        return None
+    async def fake_details(kind, tmdb_id, api_key):
+        detail_calls.append((kind, tmdb_id))
+        if not details_available[0]:
+            return None
+        return metadata.MediaDetails(cast=("Leonardo DiCaprio",), rating=8.4)
 
     monkeypatch.setattr(metadata, "_tmdb_search", fake_search)
-    monkeypatch.setattr(metadata, "_tmdb_details", fail_details)
+    monkeypatch.setattr(metadata, "_tmdb_details", fake_details)
     movie = _playlist(tmp_path, "Inception", ["film.mkv"])
-    meta = await metadata.resolve(_settings(tmp_path), movie)
-    assert meta.title == "Inception"
-    assert meta.cast == ()
-    assert meta.rating is None
+    s = _settings(tmp_path)
+
+    first = await metadata.resolve(s, movie)
+    assert first.title == "Inception"
+    assert first.cast == ()
+    assert first.rating is None
+    assert not (tmp_path / "state" / "metadata_cache.json").exists()
+    assert searches == ["movie"]
+    assert detail_calls == [("movie", 27205)]
+
+    details_available[0] = True
+    second = await metadata.resolve(s, movie)
+    assert second.cast == ("Leonardo DiCaprio",)
+    assert second.rating == 8.4
+    assert searches == ["movie", "movie"]
+    assert detail_calls == [("movie", 27205), ("movie", 27205)]
+
+    third = await metadata.resolve(s, movie)
+    assert third == second
+    assert len(searches) == 2
+    assert len(detail_calls) == 2
+    doc = json.loads((tmp_path / "state" / "metadata_cache.json").read_text())
+    assert doc[str(movie.path)]["version"] == metadata.META_VERSION
 
 
 async def test_resolve_skips_details_without_tmdb_id(tmp_path, monkeypatch):

@@ -547,15 +547,16 @@ async def resolve(settings, playlist: Playlist) -> MediaMeta | None:
             details = await _tmdb_details(
                 meta.kind, meta.tmdb_id, settings.tmdb_api_key
             )
-            if details is not None:
-                meta = replace(
-                    meta,
-                    genres=details.genres,
-                    cast=details.cast,
-                    creators=details.creators,
-                    runtime=details.runtime,
-                    rating=details.rating,
-                )
+            if details is None:
+                return meta  # transient detail failure: retry instead of caching incomplete data
+            meta = replace(
+                meta,
+                genres=details.genres,
+                cast=details.cast,
+                creators=details.creators,
+                runtime=details.runtime,
+                rating=details.rating,
+            )
         entry = {
             "version": META_VERSION,
             "fingerprint": fingerprint,
