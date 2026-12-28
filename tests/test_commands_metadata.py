@@ -254,7 +254,7 @@ async def test_cb_media_play_resolves_token_after_library_rescan(
         commands, "_meta_and_poster", AsyncMock(return_value=(None, None))
     )
     monkeypatch.setattr(commands, "panel_markup", AsyncMock(return_value="kb"))
-    monkeypatch.setattr(commands.player, "play", _record_play(plays))
+    monkeypatch.setattr(commands.player, "play_async", _record_play(plays))
     msg = FakeMessage()
     query = FakeQuery(f"mplay:{metadata.playlist_token(pl.path)}", msg)
 
@@ -266,7 +266,7 @@ async def test_cb_media_play_resolves_token_after_library_rescan(
 
 async def test_cb_media_play_rejects_malformed_callback(monkeypatch):
     plays = []
-    monkeypatch.setattr(commands.player, "play", _record_play(plays))
+    monkeypatch.setattr(commands.player, "play_async", _record_play(plays))
     msg = FakeMessage()
     query = FakeQuery("mplay:bad", msg)
     await commands.cb_media_play(query)
@@ -303,7 +303,7 @@ async def test_cb_play_opens_media_card_instead_of_playing(
     monkeypatch.setattr(
         commands, "_meta_and_poster", AsyncMock(return_value=(_meta(), poster))
     )
-    monkeypatch.setattr(commands.player, "play", _record_play(plays))
+    monkeypatch.setattr(commands.player, "play_async", _record_play(plays))
     msg = FakeMessage()
     query = FakeQuery("pl:0", msg)
 
@@ -326,7 +326,7 @@ async def test_cb_play_falls_back_to_immediate_play(tmp_path, settings, monkeypa
     monkeypatch.setattr(commands, "_all_playlists", lambda: [pl])
     monkeypatch.setattr(commands, "_meta_and_poster", AsyncMock(return_value=(None, None)))
     monkeypatch.setattr(commands, "panel_markup", AsyncMock(return_value="kb"))
-    monkeypatch.setattr(commands.player, "play", _record_play(plays))
+    monkeypatch.setattr(commands.player, "play_async", _record_play(plays))
     msg = FakeMessage()
     query = FakeQuery("pl:0", msg)
 
@@ -348,7 +348,7 @@ async def test_cb_media_play_edits_card_into_photo_panel(
         commands, "_meta_and_poster", AsyncMock(return_value=(_meta(), poster))
     )
     monkeypatch.setattr(commands, "panel_markup", AsyncMock(return_value="kb"))
-    monkeypatch.setattr(commands.player, "play", _record_play(plays))
+    monkeypatch.setattr(commands.player, "play_async", _record_play(plays))
     msg = FakeMessage(photo=[object()])
     query = FakeQuery(f"mplay:{metadata.playlist_token(pl.path)}", msg)
 

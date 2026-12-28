@@ -667,7 +667,7 @@ async def cmd_random(message: Message, command: CommandObject) -> None:
         pool = [p for p in pls if p.category == cat]
     pl = random.choice(pool)
     _remember_chat(message)
-    await player.play(get_settings(), pl.path)
+    await player.play_async(get_settings(), pl.path)
     await _reply_playing(
         message, f"🎲 Random pick: {pl.display}  ({pl.category})", pl=pl
     )
@@ -1693,7 +1693,7 @@ async def cb_play(query: CallbackQuery) -> None:
     ):
         return
     _remember_chat(query.message)
-    await player.play(get_settings(), pl.path)
+    await player.play_async(get_settings(), pl.path)
     await _reply_playing(query.message, f"▶ Playing: {pl.display}", pl=pl)
 
 
@@ -1725,7 +1725,7 @@ async def cb_media_play(query: CallbackQuery) -> None:
         return
     await query.answer(f"▶ {pl.display[:60]}")
     _remember_chat(query.message)
-    await player.play(get_settings(), pl.path)
+    await player.play_async(get_settings(), pl.path)
     meta, poster = await _meta_and_poster(pl)
     kb = await panel_markup()
     base = f"▶ Playing: {pl.display}"
@@ -1773,7 +1773,7 @@ async def cmd_play(message: Message, command: CommandObject) -> None:
         await message.reply(f"❌ No playlist matching '{query}'. Try /library")
         return
     _remember_chat(message)
-    await player.play(get_settings(), pl.path)
+    await player.play_async(get_settings(), pl.path)
     await _reply_playing(message, f"▶ Playing: {pl.display}", pl=pl)
 
 
@@ -1819,11 +1819,11 @@ async def _replay(message: Message, target: str) -> None:
     path = Path(target)
     title = playlists.prettify(path.stem)
     if path.suffix.lower() == ".m3u":
-        await player.play(get_settings(), path)
+        await player.play_async(get_settings(), path)
         pl = await asyncio.to_thread(_playlist_for_path, path)
         await _reply_playing(message, f"▶ Playing: {title}", pl=pl)
         return
-    await player.play_file(get_settings(), path, path.stem)
+    await player.play_file_async(get_settings(), path, path.stem)
     await _reply_playing(message, f"▶ Playing: {title}")
 
 
@@ -2112,7 +2112,7 @@ async def msg_media_file(message: Message) -> None:
 
     _remember_chat(message)
     title = Path(name).stem
-    await player.play_file(get_settings(), path, title)
+    await player.play_file_async(get_settings(), path, title)
     await _edit_playing(note, f"▶ Playing: {title}")
     await asyncio.to_thread(_prune_api_files, path)  # old media = disk leak
 

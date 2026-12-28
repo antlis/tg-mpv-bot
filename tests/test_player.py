@@ -102,7 +102,7 @@ async def test_play_resumes_from_watch_state(tmp_path, monkeypatch):
         lambda proc, sock, start: calls.setdefault("seek", (sock, start)),
     )
 
-    await player.play(s, playlist)
+    await player.play_async(s, playlist)
     assert "--playlist-start=1" in calls["cmd"]
     assert not any(arg.startswith("--start") for arg in calls["cmd"])
     assert calls["seek"] == ("/tmp/test-mpv.sock", 300.0)
@@ -133,7 +133,7 @@ async def test_play_without_watch_state_starts_at_index_zero(tmp_path, monkeypat
         "_spawn_seek_retry",
         lambda *args: calls.setdefault("seek", args),
     )
-    await player.play(s, playlist)
+    await player.play_async(s, playlist)
     assert not any(arg.startswith("--playlist-start") for arg in calls["cmd"])
     assert not any(arg.startswith("--start") for arg in calls["cmd"])
     assert "seek" not in calls
@@ -157,7 +157,7 @@ async def test_play_file_resumes_from_watch_state(tmp_path, monkeypatch):
         "_kill_and_launch",
         lambda settings, cmd, env: calls.setdefault("cmd", cmd),
     )
-    await player.play_file(s, movie, "Movie")
+    await player.play_file_async(s, movie, "Movie")
     assert "--start=180" in calls["cmd"]
 
 

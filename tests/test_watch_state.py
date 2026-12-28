@@ -87,7 +87,7 @@ def test_progress_near_end_marks_watched_and_resets_position(tmp_path):
     assert watch_state.continue_watching(db) == []
 
 
-def test_manual_watched_survives_later_progress_checkpoints(tmp_path):
+def test_watched_survives_later_progress_checkpoints(tmp_path):
     db = _db(tmp_path)
     movie = _episode(tmp_path, "Movie")
     watch_state.record_progress(db, movie, 300.0, 1000.0)
@@ -95,9 +95,14 @@ def test_manual_watched_survives_later_progress_checkpoints(tmp_path):
     watch_state.record_progress(db, movie, 310.0, 1000.0)
     entry = watch_state.get_entry(db, movie)
     assert entry.watched is True
-    assert entry.manual_watched is True
     assert entry.position == 0.0
     assert watch_state.continue_watching(db) == []
+
+    auto = _episode(tmp_path, "Auto")
+    watch_state.record_progress(db, auto, 950.0, 1000.0)
+    assert watch_state.get_entry(db, auto).watched is True
+    watch_state.record_progress(db, auto, 100.0, 1000.0)
+    assert watch_state.get_entry(db, auto).watched is True
 
 
 def test_toggle_and_explicit_watched_state(tmp_path):
