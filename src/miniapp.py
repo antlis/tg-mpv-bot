@@ -197,6 +197,10 @@ async def _api_me(request: web.Request) -> web.Response:
     )
 
 
+def _playlist_id(path: Path) -> str:
+    return hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:16]
+
+
 def _library_payload(settings: Settings) -> dict[str, Any]:
     pls = playlists.discover(settings.playlist_dirs)
     return {
@@ -204,13 +208,13 @@ def _library_payload(settings: Settings) -> dict[str, Any]:
         "categories": sorted({p.category for p in pls}, key=str.lower),
         "playlists": [
             {
-                "index": i,
+                "id": _playlist_id(pl.path),
                 "name": pl.name,
                 "display": pl.display,
                 "category": pl.category,
                 "subcategory": pl.subcategory,
             }
-            for i, pl in enumerate(pls)
+            for pl in pls
         ],
     }
 
@@ -244,9 +248,9 @@ async def _api_play(request: web.Request) -> web.Response:
         return _error(400, "expected a JSON object")
     if not isinstance(body, dict):
         return _error(400, "expected a JSON object")
-    index = body.get("index")
-    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
-        return _error(400, "index must be a non-negative integer")
+    playlist_id = body.get("id")
+    if not isinstance(playlist_id, str) or not playlist_id:
+        return _error(400, "id must be a non-empty string")
 
     settings = _settings(request)
     try:
@@ -254,9 +258,9 @@ async def _api_play(request: web.Request) -> web.Response:
     except Exception:
         logger.exception("Mini App library scan failed")
         return _error(500, "library scan failed")
-    if index >= len(pls):
-        return _error(400, "unknown playlist index")
-    playlist = pls[index]
+    playlist = next((pl for pl in pls if _playlist_id(pl.path) == playlist_id), None)
+    if playlist is None:
+        return _error(400, "unknown playlist id")
     logger.info("Mini App play from %s: %s", request.remote, playlist.name)
     remote_queue.cancel()
     async with remote_queue.play_lock:

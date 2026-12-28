@@ -184,11 +184,11 @@
     return labels[action] || action;
   }
 
-  async function playPlaylist(index, title) {
+  async function playPlaylist(id, title) {
     try {
       const data = await api("api/play", {
         method: "POST",
-        body: JSON.stringify({ index }),
+        body: JSON.stringify({ id }),
       });
       toast(`▶ ${data.title || title}`);
       window.setTimeout(refreshStatus, 700);
@@ -263,7 +263,7 @@
       play.textContent = "▶";
 
       button.append(copy, play);
-      button.addEventListener("click", () => playPlaylist(item.index, item.display));
+      button.addEventListener("click", () => playPlaylist(item.id, item.display));
       fragment.appendChild(button);
     });
     listEl.appendChild(fragment);

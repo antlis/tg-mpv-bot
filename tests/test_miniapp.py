@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from src import commands, miniapp, player, remote
+from src import commands, miniapp, player, playlists, remote
 from src.config import Settings
 from src.mpv_ipc import MpvError, MpvNotRunning
 
@@ -238,16 +238,14 @@ async def test_library_lists_playlists_without_paths(client):
     assert resp.status == 200
     body = await resp.json()
     assert body["categories"] == ["movie"]
-    assert body["playlists"] == [
-        {
-            "index": 0,
-            "name": "Heat (1995)",
-            "display": "Heat (1995)",
-            "category": "movie",
-            "subcategory": None,
-        }
-    ]
-    assert "/" not in body["playlists"][0]["name"]
+    playlist = body["playlists"][0]
+    assert playlist["id"]
+    assert "/" not in playlist["id"]
+    assert playlist["name"] == "Heat (1995)"
+    assert playlist["display"] == "Heat (1995)"
+    assert playlist["category"] == "movie"
+    assert playlist["subcategory"] is None
+    assert "/" not in playlist["name"]
 
 
 async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv):
@@ -265,16 +263,18 @@ async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv):
     assert (await down.json())["error"] == "mpv is not running"
 
 
-async def test_play_validates_index_and_launches(client, monkeypatch):
+async def test_play_validates_id_and_launches(client, monkeypatch):
     calls = []
     monkeypatch.setattr(player, "play", lambda settings, path: calls.append(path))
+    library = await (await client.get("/mini/api/library", headers=auth_headers())).json()
+    playlist_id = library["playlists"][0]["id"]
 
-    resp = await client.post("/mini/api/play", json={"index": 0}, headers=auth_headers())
+    resp = await client.post("/mini/api/play", json={"id": playlist_id}, headers=auth_headers())
     assert resp.status == 200
     assert (await resp.json())["title"] == "Heat (1995)"
     assert calls and calls[0].name == "Heat (1995).m3u"
 
-    for body in ({}, {"index": -1}, {"index": True}, {"index": "0"}, {"index": 99}):
+    for body in ({}, {"id": ""}, {"id": 0}, {"id": "missing"}, {"id": True}):
         bad = await client.post("/mini/api/play", json=body, headers=auth_headers())
         assert bad.status == 400, body
     not_json = await client.post(
@@ -282,6 +282,33 @@ async def test_play_validates_index_and_launches(client, monkeypatch):
     )
     assert not_json.status == 400
     assert len(calls) == 1
+
+
+async def test_play_resolves_playlist_id_after_library_reorder(tmp_path, monkeypatch):
+    playlists_dir = tmp_path / "movie" / "playlists"
+    playlists_dir.mkdir(parents=True)
+    (playlists_dir / "A.m3u").write_text("x\n")
+    (playlists_dir / "B.m3u").write_text("x\n")
+    settings = Settings(
+        bot_token=TOKEN,
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[playlists_dir],
+    )
+    calls = []
+    monkeypatch.setattr(player, "play", lambda settings, path: calls.append(path))
+    original_discover = playlists.discover
+
+    async with TestClient(TestServer(remote.make_app(settings))) as client:
+        body = await (await client.get("/mini/api/library", headers=auth_headers())).json()
+        first = body["playlists"][0]
+        monkeypatch.setattr(
+            playlists,
+            "discover",
+            lambda dirs: list(reversed(original_discover(dirs))),
+        )
+        resp = await client.post("/mini/api/play", json={"id": first["id"]}, headers=auth_headers())
+        assert resp.status == 200
+        assert calls and calls[0].name == f"{first['name']}.m3u"
 
 
 async def test_ctl_runs_shared_actions(client, fake_mpv):
