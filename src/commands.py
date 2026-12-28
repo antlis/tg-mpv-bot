@@ -12,6 +12,7 @@ import asyncio
 import errno
 import html
 import logging
+import math
 import random
 import re
 import shutil
@@ -36,7 +37,7 @@ from aiogram.types import (
     Message,
 )
 
-from . import download, generate, keyboards, metadata, player, playlists, recorder, state
+from . import download, generate, keyboards, metadata, player, playlists, recorder, state, subtitles
 from .config import get_settings
 from .gta_radio import GTA_STATIONS, all_stations, station_art_url
 from .keyboards import (
@@ -166,15 +167,98 @@ def _cycle_sub_text(client: MpvClient) -> str:
     return f"💬 Subtitles: {label}"
 
 
+async def _online_subtitle(lang: str) -> str:
+    """Fetch (or reuse) a subtitle for the playing local file and attach it."""
+    settings = get_settings()
+    if not settings.subtitles_enabled:
+        return (
+            "💬 Online subtitles are off — set OPENSUBTITLES_API_KEY, "
+            "OPENSUBTITLES_USERNAME and OPENSUBTITLES_PASSWORD."
+        )
+    raw, err = await _ipc(lambda c: c._safe_get("path"))
+    if err:
+        return err
+    if not raw:
+        return "⏹ Nothing is playing."
+    media = subtitles.local_media_path(raw)
+    if media is None:
+        return (
+            "💬 Online subtitles work for local media — stream subtitles are "
+            "fetched automatically via YTDL_SUB_LANGS."
+        )
+    playlist = await _current_playlist(str(media))
+    meta = await metadata.resolve(settings, playlist) if playlist is not None else None
+    try:
+        loaded = await subtitles.fetch_subtitle(
+            settings, media, subtitles.build_query(media, meta), lang
+        )
+    except subtitles.SubtitleError as exc:
+        return f"❌ {exc}"
+    _, err = await _ipc(
+        lambda c: c.add_subtitle(str(loaded.path), f"OpenSubtitles {lang.upper()}", lang)
+    )
+    if err:
+        return err
+    if loaded.cached:
+        return f"💬 Subtitles: {lang} (cached)"
+    release = f" — {loaded.release[:80]}" if loaded.release else ""
+    return f"💬 Subtitles: {lang}{release}"
+
+
 @router.message(Command("sub", "subtitles"))
-async def cmd_sub(message: Message) -> None:
-    text, err = await _ipc(_cycle_sub_text)
-    await message.reply(err or text)
+async def cmd_sub(message: Message, command: CommandObject) -> None:
+    raw = (command.args or "").strip()
+    if not raw:
+        text, err = await _ipc(_cycle_sub_text)
+        await message.reply(err or text)
+        return
+    lang = subtitles.normalize_language(raw)
+    if lang is None:
+        await message.reply("Usage: /sub [lang] — e.g. /sub en, /sub ru, /sub pt-br")
+        return
+    await message.reply(await _online_subtitle(lang))
 
 
 @router.message(Command("sub_toggle"))
 async def cmd_sub_toggle(message: Message) -> None:
     await _do(message, lambda c: c.toggle_sub_visibility(), "💬 Subtitles toggled")
+
+
+def _parse_sub_delay(raw: str) -> float | None:
+    """Parse a subtitle offset in seconds (``+0.5``, ``-0.25``, ``1s``), ±60s."""
+    text = raw.strip().lower()
+    if text.endswith("s"):
+        text = text[:-1].strip()
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(value) or abs(value) > subtitles.MAX_DELAY:
+        return None
+    return value
+
+
+def _format_sub_delay(value: float) -> str:
+    return f"{value:+.1f}s" if value else "0.0s"
+
+
+@router.message(Command("subdelay", "sub_delay"))
+async def cmd_subdelay(message: Message, command: CommandObject) -> None:
+    raw = (command.args or "").strip()
+    if not raw:
+        delay, err = await _ipc(lambda c: c.get_sub_delay())
+        await message.reply(err or f"💬 Subtitle delay: {_format_sub_delay(delay)}")
+        return
+    value = _parse_sub_delay(raw)
+    if value is None:
+        await message.reply(
+            "Usage: /subdelay [±seconds] — e.g. /subdelay +0.5, or /subdelay 0 to reset."
+        )
+        return
+    delay, err = await _ipc(lambda c: c.set_sub_delay(value))
+    await message.reply(err or f"💬 Subtitle delay: {_format_sub_delay(delay)}")
 
 
 def _cycle_audio_text(client: MpvClient) -> str:
@@ -2193,7 +2277,8 @@ async def cmd_help(message: Message) -> None:
         "<b>/night</b> — loudness normalization for late-night viewing\n"
         "<b>/shuffle</b> · <b>/loop</b>\n"
         "<b>/audio</b> switch audio track\n"
-        "<b>/sub</b> switch subtitle · <b>/sub_toggle</b> show/hide\n"
+        "<b>/sub</b> [lang] — cycle tracks, or fetch subtitles for the current file (e.g. <code>/sub en</code>)\n"
+        "<b>/sub_toggle</b> show/hide · <b>/subdelay</b> [±sec] — shift subtitle timing (<code>0</code> resets)\n"
         "<b>/volup</b> · <b>/voldown</b> · <b>/mute</b>\n"
         "<b>/doctor</b> — check for broken playlists\n"
         "<b>/health</b> — system health: player, tools, disks\n"

@@ -34,6 +34,18 @@ def test_is_restricted():
     assert Settings(bot_token="x", allowed_users=[]).is_restricted is False
 
 
+def test_subtitles_enabled_requires_all_credentials():
+    base = dict(bot_token="x", opensubtitles_api_key="k", opensubtitles_username="u")
+    assert Settings(**base, opensubtitles_password="p").subtitles_enabled is True
+    assert Settings(**base).subtitles_enabled is False
+    assert Settings(
+        bot_token="x", opensubtitles_username="u", opensubtitles_password="p"
+    ).subtitles_enabled is False
+    assert Settings(
+        bot_token="x", opensubtitles_api_key="k", opensubtitles_password="p"
+    ).subtitles_enabled is False
+
+
 def test_missing_bot_token_raises(monkeypatch):
     monkeypatch.delenv("BOT_TOKEN", raising=False)
     get_settings.cache_clear()
@@ -51,6 +63,9 @@ def test_get_settings_reads_env(monkeypatch):
     monkeypatch.setenv("POST_PLAY_HOOK", "notify-send hi")
     monkeypatch.setenv("KILL_STRAY_MPV", "0")
     monkeypatch.setenv("TMDB_API_KEY", "tmdb-key")
+    monkeypatch.setenv("OPENSUBTITLES_API_KEY", "os-key")
+    monkeypatch.setenv("OPENSUBTITLES_USERNAME", "os-user")
+    monkeypatch.setenv("OPENSUBTITLES_PASSWORD", "os-pass")
     get_settings.cache_clear()
     s = get_settings()
     assert s.bot_token == "tok"
@@ -61,6 +76,10 @@ def test_get_settings_reads_env(monkeypatch):
     assert s.post_play_hook == "notify-send hi"
     assert s.kill_stray_mpv is False  # default is True
     assert s.tmdb_api_key == "tmdb-key"
+    assert s.opensubtitles_api_key == "os-key"
+    assert s.opensubtitles_username == "os-user"
+    assert s.opensubtitles_password == "os-pass"
+    assert s.subtitles_enabled is True
     get_settings.cache_clear()
 
 

@@ -134,6 +134,7 @@ def now_playing_keyboard(
         [b("0%", "p0"), b("25%", "p25"), b("50%", "p50"), b("75%", "p75")],
         [b("🔉", "voldown"), b("🔇", "mute"), b("🔈", "unmute"), b("🔊", "volup")],
         [b("💬", "sub"), b("🎧", "audio"), b("🔀", "shuffle"), b("🔁", "loop"), b("🔄", "refresh")],
+        [b("💬 −0.5s", "subdelay-"), b("💬 +0.5s", "subdelay+")],
         last_row,
     ])
 

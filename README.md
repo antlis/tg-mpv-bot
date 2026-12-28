@@ -20,6 +20,7 @@ socket](https://mpv.io/manual/stable/#json-ipc) directly from Python.
   seek-to-%, volume, mute, tracks, 📸 shot, ⏺ clip, 📥 upload, 🗑 close
 - 📜 **Episode picker**, ▶ **continue watching**, 📸 **frame screenshots**
 - 🕘 **Watch history** (`/history`) — last 20 items, paginated; tap to replay, copy URL, or delete
+- 💬 **Subtitles** — stream captions are fetched automatically; for local movies/shows, `/sub <lang>` downloads an OpenSubtitles track and the panel's `−0.5s` / `+0.5s` buttons (or `/subdelay`) fix sync
 - ⏺ **Record** the current video (→ H.264 mp4) or radio (→ voice message) and get it in chat
 - 📺 **Live TV (IPTV)** — `/iptv <name>` searches 50 000+ channels from the [iptv-org](https://github.com/iptv-org/iptv) public catalogue and streams them live via mpv; channel logo sent as a photo card
 - 🌐 **Remote play API** (opt-in) — `POST /play` with a link, `GET /status` and `POST /ctl` to drive playback, all behind a bearer token: send a link or pause the TV from a script, a phone shortcut or any other app, no Telegram needed
@@ -90,8 +91,9 @@ the bot makes only outbound connections (unless you opt in to the
 | `/random [category]` | Play a random playlist — "just put something on" |
 | `/night` | Toggle loudness normalization (quiet dialogue ↑, explosions ↓) |
 | `/audio` | Switch to the next audio track (e.g. Spanish → English) |
-| `/sub` | Switch to the next subtitle track |
+| `/sub [lang]` | Cycle subtitle tracks (no arg), or fetch and attach a subtitle for the current local file (e.g. `/sub en`, `/sub pt-br`) via OpenSubtitles |
 | `/sub_toggle` | Show / hide subtitles |
+| `/subdelay [±sec]` | Show subtitle delay, or set it (seconds, `0` resets); the panel's `💬 −0.5s` / `💬 +0.5s` buttons nudge it too |
 | `/volup` | Volume +10 |
 | `/voldown` | Volume -10 |
 | `/mute` | Toggle mute |
@@ -374,6 +376,7 @@ Only `BOT_TOKEN` is required.
 | `REMOTE_PLAY_TOKEN` | *(none, API off)* | Turns on the [remote play API](#remote-play-api) and is the bearer token it requires |
 | `REMOTE_PLAY_BIND` | `127.0.0.1:8085` | `host:port` the remote play API listens on (a LAN or Tailscale address to reach it from other machines) |
 | `TMDB_API_KEY` | *(none, metadata off)* | Free TMDB v3 API key for movie/show/cartoon posters and descriptions (cached in the state directory) |
+| `OPENSUBTITLES_API_KEY` / `OPENSUBTITLES_USERNAME` / `OPENSUBTITLES_PASSWORD` | *(none, off)* | OpenSubtitles REST credentials (consumer API key + site login) enabling `/sub <lang>` to fetch subtitles for local media, cached under `<state dir>/subtitles/`; all three required |
 | `STATE_FILE` | `~/.local/state/tg-mpv-bot/state.json` | Watch history / notification target |
 | `LOCK_FILE` | `/tmp/tg-mpv-bot.lock` | Single-instance lock |
 

@@ -167,6 +167,11 @@ class Settings:
     # Optional TMDB v3 API key: enables movie/show/cartoon posters and
     # descriptions in /library cards and the now-playing panel. Empty = off.
     tmdb_api_key: str = ""
+    # Optional OpenSubtitles REST credentials: enable fetching external
+    # subtitles for local media via /sub <lang>. All three are required.
+    opensubtitles_api_key: str = ""
+    opensubtitles_username: str = ""
+    opensubtitles_password: str = ""
     state_file: Path = field(  # remembers the last-played playlist (/last)
         default_factory=lambda: Path.home() / ".local/state/tg-mpv-bot/state.json"
     )
@@ -174,6 +179,14 @@ class Settings:
     @property
     def is_restricted(self) -> bool:
         return len(self.allowed_users) > 0
+
+    @property
+    def subtitles_enabled(self) -> bool:
+        return bool(
+            self.opensubtitles_api_key
+            and self.opensubtitles_username
+            and self.opensubtitles_password
+        )
 
 
 def _parse_int_list(raw: str | None) -> list[int]:
@@ -232,6 +245,9 @@ def get_settings() -> Settings:
         remote_play_token=os.environ.get("REMOTE_PLAY_TOKEN", "").strip(),
         remote_play_bind=os.environ.get("REMOTE_PLAY_BIND", "127.0.0.1:8085").strip() or "127.0.0.1:8085",
         tmdb_api_key=os.environ.get("TMDB_API_KEY", "").strip(),
+        opensubtitles_api_key=os.environ.get("OPENSUBTITLES_API_KEY", "").strip(),
+        opensubtitles_username=os.environ.get("OPENSUBTITLES_USERNAME", "").strip(),
+        opensubtitles_password=os.environ.get("OPENSUBTITLES_PASSWORD", ""),
         state_file=Path(os.environ["STATE_FILE"]).expanduser()
         if os.environ.get("STATE_FILE")
         else Path.home() / ".local/state/tg-mpv-bot/state.json",

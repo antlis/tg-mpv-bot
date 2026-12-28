@@ -143,10 +143,22 @@ def test_now_playing_keyboard():
     datas = {b.callback_data for row in kb.inline_keyboard for b in row}
     assert {"ctl:toggle", "ctl:fwd", "ctl:back", "ctl:next", "ctl:prev",
             "ctl:volup", "ctl:voldown", "ctl:mute", "ctl:unmute",
-            "ctl:sub", "ctl:audio",
+            "ctl:sub", "ctl:audio", "ctl:subdelay-", "ctl:subdelay+",
             "ctl:p0", "ctl:p25", "ctl:p50", "ctl:p75",
             "ctl:shuffle", "ctl:loop", "ctl:stop", "ctl:refresh",
             "ctl:snap", "ctl:record", "ctl:upload", "ctl:close"} <= datas
+
+
+def test_subtitle_delay_buttons():
+    from src.keyboards import now_playing_keyboard
+
+    labels = {
+        b.callback_data: b.text
+        for row in now_playing_keyboard().inline_keyboard
+        for b in row
+    }
+    assert "−0.5s" in labels["ctl:subdelay-"]
+    assert "+0.5s" in labels["ctl:subdelay+"]
 
 
 def test_every_panel_button_has_a_handler():

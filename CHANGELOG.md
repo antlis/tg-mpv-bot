@@ -3,6 +3,14 @@
 Notable changes to **tg-mpv-bot**. Format based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+### Added
+- **Subtitles for local media** (optional `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USERNAME`,
+  `OPENSUBTITLES_PASSWORD`): `/sub <lang>` searches OpenSubtitles for the playing movie/episode,
+  caches the subtitle under the state directory and attaches it to mpv; repeat requests reuse the
+  cache. Subtitle sync is adjustable with `/subdelay [±sec]` and two new panel buttons
+  (`💬 −0.5s` / `💬 +0.5s`). Without credentials, `/sub` keeps cycling existing tracks unchanged.
+
 ## [1.17.0] — 2026-12-28
 ### Added
 - **Movie/show/cartoon posters and descriptions** (optional `TMDB_API_KEY`): `/library` cards show a

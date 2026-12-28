@@ -22,6 +22,7 @@ class FakeMpv:
             "volume": 50.0, "pause": False, "media-title": "Test Clip",
             "loop-playlist": "no", "playlist-pos": 0, "mute": False,
         }
+        self.commands: list[list] = []
         self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._srv.bind(path)
         self._srv.listen(8)
@@ -57,6 +58,7 @@ class FakeMpv:
     def _handle(self, req: dict) -> dict:
         cmd = req.get("command", [])
         rid = req.get("request_id")
+        self.commands.append(list(cmd))
         name = cmd[0] if cmd else None
         if name == "get_property":
             key = cmd[1]
@@ -323,3 +325,27 @@ def test_every_action_runs_against_a_client(fake_mpv, action_name):
 def test_action_table_covers_the_transport_controls():
     assert {"toggle", "pause", "resume", "back", "fwd", "next", "prev",
             "volup", "voldown", "mute", "unmute", "stop"} <= set(CTL_ACTIONS)
+
+
+def test_action_table_covers_subtitle_delay():
+    assert {"sub", "subdelay-", "subdelay+"} <= set(CTL_ACTIONS)
+
+
+def test_add_subtitle_sends_sub_add(fake_mpv):
+    client = MpvClient(fake_mpv.path)
+    client.add_subtitle("/state/subtitles/x.en.srt", "OpenSubtitles EN", "en")
+    assert ["sub-add", "/state/subtitles/x.en.srt", "select", "OpenSubtitles EN", "en"] in (
+        fake_mpv.commands
+    )
+
+
+def test_sub_delay_set_adjust_and_clamp(fake_mpv):
+    client = MpvClient(fake_mpv.path)
+    assert client.get_sub_delay() == 0.0
+    assert client.set_sub_delay(2.5) == 2.5
+    assert fake_mpv.props["sub-delay"] == 2.5
+    assert client.adjust_sub_delay(0.5) == 3.0
+    assert client.get_sub_delay() == 3.0
+    assert client.set_sub_delay(1000) == 60.0
+    assert client.set_sub_delay(-1000) == -60.0
+    assert client.set_sub_delay(0) == 0.0
