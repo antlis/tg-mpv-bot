@@ -505,11 +505,11 @@ MINI_APP_BIND=127.0.0.1:8086      # or a LAN/Tailscale address, never public
 Point a private HTTPS reverse proxy (Caddy, nginx, Tailscale Serve, …) at `MINI_APP_BIND`,
 forwarding `/mini/` (including `/mini/static/`, `/mini/api/` and `/mini/art/`). Telegram requires
 HTTPS for Web App buttons; prefer a LAN/Tailscale-only hostname instead of the public
-`gtamusic.duckdns.org` endpoint. Do not expose this listener directly to the internet: `/mini/api/*`
-is authenticated with Telegram's signed `initData` (HMAC-SHA256 using `BOT_TOKEN`, max 24h old) and
-the same `ALLOWED_USERS` allowlist as the bot, while `/mini/` static assets and `/mini/art/*` are
-unauthenticated by design (safe tokens/placeholders only, no host paths). `REMOTE_PLAY_TOKEN` is not
-used by the Mini App.
+`gtamusic.duckdns.org` endpoint. Do not expose this listener directly to the internet: the UI,
+static assets, artwork and API are gated by a signed session cookie (or Telegram `initData` on API
+calls), with the same `ALLOWED_USERS` allowlist as the bot. `/mini/` redirects to `/mini/auth`,
+which signs in automatically inside Telegram or via the short-lived browser link from `/mini`.
+`REMOTE_PLAY_TOKEN` is not used by the Mini App.
 
 The UI shows accurate now-playing status, current-media artwork (local/TMDB/placeholder fallback),
 transport/volume/seek/stop controls, audio/subtitle track selection when mpv exposes tracks, a

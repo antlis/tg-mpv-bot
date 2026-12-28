@@ -786,15 +786,10 @@
   }
 
   async function start() {
-    if (!tg || !initData) {
-      showOutside(
-        "Open inside Telegram",
-        "This Mini App only works when launched from the bot chat with /mini."
-      );
-      return;
+    if (tg) {
+      tg.ready();
+      if (tg.expand) tg.expand();
     }
-    tg.ready();
-    if (tg.expand) tg.expand();
     app.hidden = false;
     bindEvents();
     applyViewMode();
@@ -812,7 +807,7 @@
       showOutside(
         "Cannot open Mini App",
         err.status === 401
-          ? "Authentication failed — close this window and open it again from the bot with /mini."
+          ? "Sign in from Telegram or open the browser link from /mini."
           : err.status === 403
             ? "This Telegram account is not allowed to control this bot."
             : `Could not load the Mini App: ${err.message}`

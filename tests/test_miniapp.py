@@ -181,7 +181,34 @@ async def client(app_settings: Settings):
         yield c
 
 
-async def test_static_ui_and_redirect_need_no_auth(client):
+async def test_static_ui_and_art_require_auth(client):
+    page = await client.get("/mini/", allow_redirects=False)
+    assert page.status == 302
+    assert page.headers["Location"] == "/mini/auth"
+
+    js = await client.get("/mini/static/app.js")
+    assert js.status == 401
+
+    css = await client.get("/mini/static/style.css")
+    assert css.status == 401
+
+    art = await client.get("/mini/art/placeholder")
+    assert art.status == 401
+
+    redirect = await client.get("/mini", allow_redirects=False)
+    assert redirect.status == 302
+    assert redirect.headers["Location"] == "/mini/auth"
+
+    auth = await client.get("/mini/auth")
+    assert auth.status == 200
+    assert "telegram-web-app.js" in await auth.text()
+
+
+async def test_session_cookie_from_init_data_unlocks_ui_and_art(client):
+    resp = await client.post("/mini/api/session", json={"init_data": make_init_data()})
+    assert resp.status == 200
+    assert (await resp.json())["user"]["id"] == 42
+
     page = await client.get("/mini/")
     assert page.status == 200
     assert "telegram-web-app.js" in await page.text()
@@ -190,12 +217,34 @@ async def test_static_ui_and_redirect_need_no_auth(client):
     assert js.status == 200
     assert "api/status" in await js.text()
 
-    css = await client.get("/mini/static/style.css")
-    assert css.status == 200
+    art = await client.get("/mini/art/placeholder")
+    assert art.status == 200
 
-    redirect = await client.get("/mini", allow_redirects=False)
-    assert redirect.status == 302
-    assert redirect.headers["Location"] == "/mini/"
+    me = await client.get("/mini/api/me")
+    assert me.status == 200
+
+
+async def test_browser_token_login_sets_session_cookie(client):
+    token = miniapp.make_browser_token(42, TOKEN)
+    resp = await client.get(f"/mini/auth?token={token}", allow_redirects=False)
+    assert resp.status == 302
+    assert resp.headers["Location"] == "/mini/"
+
+    page = await client.get("/mini/")
+    assert page.status == 200
+    me = await client.get("/mini/api/me")
+    assert me.status == 200
+
+
+def test_browser_token_rejects_tampering_and_expiry():
+    token = miniapp.make_browser_token(42, TOKEN, now=1_700_000_000)
+    assert miniapp.validate_browser_token(token, TOKEN, now=1_700_000_001) == 42
+    with pytest.raises(ValueError):
+        miniapp.validate_browser_token(token + "x", TOKEN, now=1_700_000_001)
+    with pytest.raises(ValueError):
+        miniapp.validate_browser_token(
+            token, TOKEN, now=1_700_000_000 + miniapp.BROWSER_TOKEN_MAX_AGE + 1
+        )
 
 
 async def test_api_requires_valid_init_data(client):
@@ -390,10 +439,10 @@ async def test_status_enriches_current_media_with_local_art(tmp_path, fake_mpv, 
         assert media_info["poster"].startswith("/mini/art/")
         assert body["tracks"] == {"audio": [], "sub": []}
         assert "path" not in body
-        art = await client.get(media_info["poster"])
+        art = await client.get(media_info["poster"], headers=auth_headers())
         assert art.status == 200
         assert await art.read() == b"jpeg-bytes"
-        placeholder = await client.get("/mini/art/placeholder")
+        placeholder = await client.get("/mini/art/placeholder", headers=auth_headers())
         assert placeholder.status == 200
 
 
@@ -633,6 +682,25 @@ async def test_cmd_mini_sends_web_app_button(monkeypatch):
     assert "Mini App" in text
     button = kwargs["reply_markup"].inline_keyboard[0][0]
     assert button.web_app.url == "https://bot.example/mini/"
+
+
+async def test_cmd_mini_adds_browser_login_button(monkeypatch):
+    monkeypatch.setattr(
+        commands,
+        "get_settings",
+        lambda: SimpleNamespace(
+            mini_app_url="https://bot.example/mini/",
+            bot_token=TOKEN,
+        ),
+    )
+    message = FakeMessage()
+    message.from_user = SimpleNamespace(id=42)
+    await commands.cmd_mini(message)
+    rows = message.replies[0][1]["reply_markup"].inline_keyboard
+    assert rows[0][0].web_app.url == "https://bot.example/mini/"
+    assert rows[1][0].url.startswith("https://bot.example/mini/auth?token=")
+    token = rows[1][0].url.split("token=", 1)[1]
+    assert miniapp.validate_browser_token(token, TOKEN) == 42
 
 
 async def test_menu_button_sync_sets_and_resets_stale_web_app(tmp_path):

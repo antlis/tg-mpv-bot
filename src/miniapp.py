@@ -2,9 +2,9 @@
 
 The UI and API run on their own private listener (``MINI_APP_BIND``) so the
 Mini App can be reached over LAN/Tailscale without sharing the public remote
-API endpoint. API requests authenticate with Telegram's signed ``initData``
-payload (HMAC-SHA256 using ``BOT_TOKEN``); ``ALLOWED_USERS`` is enforced on
-the authenticated user id.
+API endpoint. UI, static assets, artwork and API require a signed session cookie
+(browser login link from ``/mini``) or Telegram's signed ``initData`` payload
+(HMAC-SHA256 using ``BOT_TOKEN``); ``ALLOWED_USERS`` is enforced on the user id.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import html
 import json
 import logging
 import time
@@ -31,6 +32,9 @@ logger = logging.getLogger("tg-mpv-bot.miniapp")
 STATIC_DIR = Path(__file__).resolve().parent / "static" / "mini"
 INIT_DATA_MAX_AGE = 24 * 60 * 60
 INIT_DATA_FUTURE_SKEW = 60
+SESSION_COOKIE = "mini_session"
+SESSION_MAX_AGE = 30 * 24 * 60 * 60
+BROWSER_TOKEN_MAX_AGE = 60 * 60
 SETTINGS_KEY = web.AppKey("settings", Settings)
 _ART_PLACEHOLDER = Path(__file__).resolve().parent.parent / "assets" / "radio-placeholder.png"
 _IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".avif")
@@ -72,6 +76,80 @@ def is_mini_app_url(url: str) -> bool:
         and not parsed.query
         and not parsed.fragment
     )
+
+
+def _sign(bot_token: str, purpose: str, payload: str) -> str:
+    return hmac.new(
+        bot_token.encode("utf-8"),
+        f"{purpose}:{payload}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _make_signed_token(
+    user_id: int,
+    bot_token: str,
+    purpose: str,
+    max_age: int,
+    *,
+    now: float | None = None,
+) -> str:
+    if not bot_token or user_id <= 0:
+        raise ValueError("invalid token parameters")
+    expires = int((time.time() if now is None else now) + max_age)
+    payload = f"{user_id}.{expires}"
+    return f"{payload}.{_sign(bot_token, purpose, payload)}"
+
+
+def _parse_signed_token(
+    token: str,
+    bot_token: str,
+    purpose: str,
+    *,
+    now: float | None = None,
+) -> int:
+    if not isinstance(token, str) or not bot_token:
+        raise ValueError("missing token")
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise ValueError("malformed token")
+    user_part, expires_part, signature = parts
+    try:
+        user_id = int(user_part)
+        expires = int(expires_part)
+    except ValueError as exc:
+        raise ValueError("malformed token") from exc
+    if user_id <= 0 or expires <= 0:
+        raise ValueError("malformed token")
+    payload = f"{user_id}.{expires}"
+    expected = _sign(bot_token, purpose, payload)
+    if not hmac.compare_digest(expected, signature):
+        raise ValueError("invalid signature")
+    current = time.time() if now is None else now
+    if expires < current:
+        raise ValueError("expired token")
+    return user_id
+
+
+def make_browser_token(
+    user_id: int,
+    bot_token: str,
+    *,
+    max_age: int = BROWSER_TOKEN_MAX_AGE,
+    now: float | None = None,
+) -> str:
+    """Create a short-lived browser sign-in token for an allowed Telegram user."""
+    return _make_signed_token(user_id, bot_token, "browser", max_age, now=now)
+
+
+def validate_browser_token(
+    token: str,
+    bot_token: str,
+    *,
+    now: float | None = None,
+) -> int:
+    """Return the user id from a browser sign-in token, or raise ValueError."""
+    return _parse_signed_token(token, bot_token, "browser", now=now)
 
 
 def validate_init_data(
@@ -151,27 +229,180 @@ def _init_data_from_request(request: web.Request) -> str:
     return ""
 
 
+def _allowed(settings: Settings, user: MiniUser) -> bool:
+    return not settings.is_restricted or user.id in settings.allowed_users
+
+
+def _session_user(request: web.Request, settings: Settings) -> MiniUser | None:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return None
+    try:
+        user_id = _parse_signed_token(token, settings.bot_token, "session")
+    except ValueError:
+        return None
+    return MiniUser(id=user_id)
+
+
+def _request_user(request: web.Request, settings: Settings) -> MiniUser | None:
+    user = _session_user(request, settings)
+    if user is not None:
+        return user
+    raw = _init_data_from_request(request)
+    if not raw:
+        return None
+    try:
+        return validate_init_data(raw, settings.bot_token)
+    except ValueError:
+        return None
+
+
+def _set_session_cookie(
+    response: web.StreamResponse,
+    request: web.Request,
+    settings: Settings,
+    user_id: int,
+) -> None:
+    token = _make_signed_token(user_id, settings.bot_token, "session", SESSION_MAX_AGE)
+    secure = request.secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=SESSION_MAX_AGE,
+        path="/mini",
+        secure=secure,
+        httponly=True,
+        samesite="Lax",
+    )
+
+
+_AUTH_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>tg-mpv-bot</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root { color-scheme: dark; --bg: #0f1115; --surface: #171a21; --text: #eef1f6;
+      --muted: #8b93a7; --accent: #3390ec; --danger: #ef5350; --border: #2b303b; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+      font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .auth { max-width: 420px; margin: 0 auto; padding: 48px 18px; }
+    .eyebrow { font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+      color: var(--muted); font-weight: 650; }
+    h1 { margin: 6px 0 18px; font-size: 24px; }
+    p { color: var(--muted); }
+    .err { color: var(--danger); }
+    label { display: block; margin: 18px 0 6px; font-size: 13px; color: var(--muted); }
+    input { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--text); font: inherit; }
+    button { width: 100%; margin-top: 12px; min-height: 44px; border: 0; border-radius: 10px;
+      background: var(--accent); color: #fff; font: inherit; font-weight: 650; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main class="auth">
+    <div class="eyebrow">tg-mpv-bot</div>
+    <h1>Sign in</h1>
+    <p id="hint">Opening from Telegram…</p>
+    <p id="err" class="err" __ERR_HIDDEN__>__ERROR__</p>
+    <form id="form" hidden>
+      <label for="token">Browser access token</label>
+      <input id="token" type="password" autocomplete="off" required>
+      <button type="submit">Open Mini App</button>
+    </form>
+  </main>
+  <script>
+  (() => {
+    const tg = window.Telegram && window.Telegram.WebApp;
+    const form = document.getElementById("form");
+    const err = document.getElementById("err");
+    const hint = document.getElementById("hint");
+    const input = document.getElementById("token");
+    async function login(body) {
+      try {
+        const res = await fetch("/mini/api/session", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data && data.ok) {
+          location.replace("/mini/");
+          return;
+        }
+        err.textContent = (data && data.error) || "Sign-in failed";
+        err.hidden = false;
+        form.hidden = false;
+        hint.hidden = true;
+      } catch (_) {
+        err.textContent = "Sign-in failed";
+        err.hidden = false;
+        form.hidden = false;
+        hint.hidden = true;
+      }
+    }
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      login({token: input.value.trim()});
+    });
+    if (tg && tg.initData) {
+      if (tg.ready) tg.ready();
+      login({init_data: tg.initData});
+    } else {
+      hint.textContent = "Open /mini in the bot and tap \"Open in browser\", or paste the token from that link.";
+      form.hidden = false;
+    }
+  })();
+  </script>
+</body>
+</html>
+"""
+
+
+def _auth_html(error: str = "") -> web.Response:
+    body = _AUTH_HTML.replace("__ERR_HIDDEN__", "" if error else "hidden").replace(
+        "__ERROR__", html.escape(error)
+    )
+    return web.Response(text=body, content_type="text/html")
+
+
 @web.middleware
 async def auth_middleware(
     request: web.Request,
     handler: Any,
 ) -> web.StreamResponse:
-    """Authenticate Mini App API calls with signed Telegram ``initData``."""
-    if not request.path.startswith("/mini/api/"):
+    """Gate the Mini App UI, static assets, artwork and API by session or initData."""
+    path = request.path
+    if path in ("/mini/auth", "/mini/api/session") or not path.startswith("/mini"):
         return await handler(request)
     settings = request.app[SETTINGS_KEY]
-    try:
-        user = validate_init_data(_init_data_from_request(request), settings.bot_token)
-    except ValueError:
-        logger.warning(
-            "Rejected Mini App request %s %s from %s: invalid init data",
-            request.method,
-            request.path,
-            request.remote,
-        )
+    if not enabled(settings):
+        return await handler(request)
+    if path.startswith("/mini/api/"):
+        user = _request_user(request, settings)
+        if user is None:
+            logger.warning(
+                "Rejected Mini App request %s %s from %s: invalid init data",
+                request.method,
+                request.path,
+                request.remote,
+            )
+            return _error(401, "unauthorized")
+        if not _allowed(settings, user):
+            logger.warning("Rejected Mini App request from user %s: not allowed", user.id)
+            return _error(403, "forbidden")
+        request[MINI_USER_KEY] = user
+        return await handler(request)
+    user = _request_user(request, settings)
+    if user is None:
+        if path in ("/mini", "/mini/"):
+            return web.Response(status=302, headers={"Location": "/mini/auth"})
         return _error(401, "unauthorized")
-    if settings.is_restricted and user.id not in settings.allowed_users:
-        logger.warning("Rejected Mini App request from user %s: not allowed", user.id)
+    if not _allowed(settings, user):
         return _error(403, "forbidden")
     request[MINI_USER_KEY] = user
     return await handler(request)
@@ -183,6 +414,60 @@ def _settings(request: web.Request) -> Settings:
 
 async def _redirect_to_slash(_request: web.Request) -> web.Response:
     return web.Response(status=302, headers={"Location": "/mini/"})
+
+
+async def _auth_page(request: web.Request) -> web.StreamResponse:
+    settings = _settings(request)
+    token = request.query.get("token", "").strip()
+    if token:
+        try:
+            user_id = validate_browser_token(token, settings.bot_token)
+        except ValueError:
+            return _auth_html("Invalid or expired browser link.")
+        if settings.is_restricted and user_id not in settings.allowed_users:
+            return _auth_html("This Telegram account is not allowed to control this bot.")
+        response = web.Response(status=302, headers={"Location": "/mini/"})
+        _set_session_cookie(response, request, settings, user_id)
+        return response
+    user = _session_user(request, settings)
+    if user is not None and _allowed(settings, user):
+        return web.Response(status=302, headers={"Location": "/mini/"})
+    return _auth_html()
+
+
+async def _api_session(request: web.Request) -> web.Response:
+    settings = _settings(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        return _error(400, "invalid request")
+    token = body.get("token")
+    if isinstance(token, str) and token.strip():
+        try:
+            user_id = validate_browser_token(token.strip(), settings.bot_token)
+        except ValueError:
+            return _error(401, "unauthorized")
+        user = MiniUser(id=user_id, first_name="Browser")
+    else:
+        raw = body.get("init_data")
+        raw = raw.strip() if isinstance(raw, str) else ""
+        raw = raw or _init_data_from_request(request)
+        try:
+            user = validate_init_data(raw, settings.bot_token)
+        except ValueError:
+            return _error(401, "unauthorized")
+    if settings.is_restricted and user.id not in settings.allowed_users:
+        return _error(403, "forbidden")
+    response = web.json_response(
+        {
+            "ok": True,
+            "user": {"id": user.id, "first_name": user.first_name, "username": user.username},
+        }
+    )
+    _set_session_cookie(response, request, settings, user.id)
+    return response
 
 
 async def _index(_request: web.Request) -> web.StreamResponse:
@@ -668,6 +953,8 @@ def add_routes(app: web.Application) -> None:
     app.on_cleanup.append(_cleanup_metadata)
     app.router.add_get("/mini", _redirect_to_slash)
     app.router.add_get("/mini/", _index)
+    app.router.add_get("/mini/auth", _auth_page)
+    app.router.add_post("/mini/api/session", _api_session)
     app.router.add_static("/mini/static", STATIC_DIR, name="miniapp_static")
     app.router.add_get("/mini/api/me", _api_me)
     app.router.add_get("/mini/api/library", _api_library)

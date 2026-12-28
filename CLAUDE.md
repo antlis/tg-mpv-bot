@@ -148,7 +148,8 @@ Telegram ─▶ bot.py ─▶ src/commands ─┤
 - `src/miniapp.py` + `src/static/mini/` — optional **Telegram Mini App** UI at `/mini/` and JSON API
   (`/mini/api/me|library|status|play|ctl|history`, `/mini/art/*`) served by its own aiohttp listener
   (`MINI_APP_BIND`, default `127.0.0.1:8086`). Authenticated with Telegram WebApp `initData` HMAC
-  using `BOT_TOKEN` plus `ALLOWED_USERS`; `MINI_APP_URL` enables the listener, `/mini` command, and
+  using `BOT_TOKEN` plus `ALLOWED_USERS`; UI/static/art/API are gated by a signed session cookie
+  (browser link from `/mini`) or `initData`; `MINI_APP_URL` enables the listener, `/mini` command, and
   persistent chat menu button. `MINI_APP_URL` does not use `REMOTE_PLAY_TOKEN`. Keep the listener on
   localhost/LAN/Tailscale and put a private HTTPS reverse proxy in front for Telegram.
 - `src/remote.py` — the **remote play API** (`POST /play`, `GET /status`, `POST /ctl`, `/queue`; aiohttp),
