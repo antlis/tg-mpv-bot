@@ -367,7 +367,9 @@ def _auth_html(error: str = "") -> web.Response:
     body = _AUTH_HTML.replace("__ERR_HIDDEN__", "" if error else "hidden").replace(
         "__ERROR__", html.escape(error)
     )
-    return web.Response(text=body, content_type="text/html")
+    return web.Response(
+        text=body, content_type="text/html", headers={"Cache-Control": "no-store"}
+    )
 
 
 @web.middleware
