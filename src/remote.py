@@ -59,9 +59,11 @@ async def _require_token(
     request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
 ) -> web.StreamResponse:
     """Every remote route is bearer-token gated; Mini App routes use Telegram initData."""
-    if miniapp.is_miniapp_path(request.path):
-        return await handler(request)
     settings = request.app[SETTINGS_KEY]
+    if miniapp.is_miniapp_path(request.path):
+        if miniapp.is_mini_app_url(settings.mini_app_url):
+            return await handler(request)
+        return _error(404, "not found")
     if not _authorized(request, settings.remote_play_token):
         logger.warning(
             "Rejected %s %s from %s: bad or missing token", request.method, request.path, request.remote
@@ -266,7 +268,8 @@ def make_app(settings: Settings) -> web.Application:
     app.router.add_get("/status", _status)
     app.router.add_post("/ctl", _ctl)
     app.router.add_post("/queue", _queue_add)
-    miniapp.add_routes(app)
+    if miniapp.is_mini_app_url(settings.mini_app_url):
+        miniapp.add_routes(app)
     return app
 
 

@@ -151,6 +151,8 @@ async def auth_middleware(
     from src import remote
 
     settings = request.app[remote.SETTINGS_KEY]
+    if not is_mini_app_url(settings.mini_app_url):
+        return _error(404, "not found")
     try:
         user = validate_init_data(_init_data_from_request(request), settings.bot_token)
     except ValueError:

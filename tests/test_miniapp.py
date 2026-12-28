@@ -325,6 +325,15 @@ async def test_ctl_maps_mpv_errors(client, fake_mpv):
     assert (await resp.json())["error"] == "property unavailable"
 
 
+async def test_mini_app_routes_disabled_with_only_remote_token():
+    settings = Settings(bot_token=TOKEN, remote_play_token="remote-secret", playlist_dirs=[])
+    async with TestClient(TestServer(remote.make_app(settings))) as client:
+        assert (await client.get("/mini/")).status == 404
+        assert (await client.get("/mini/static/app.js")).status == 404
+        assert (await client.get("/mini/api/me", headers=auth_headers())).status == 404
+        assert (await client.post("/mini/api/ctl", json={"action": "toggle"}, headers=auth_headers())).status == 404
+
+
 async def test_remote_routes_remain_bearer_gated_with_mini_app(app_settings):
     app = remote.make_app(app_settings)
     async with TestClient(TestServer(app)) as client:
