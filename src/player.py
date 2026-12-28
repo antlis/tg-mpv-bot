@@ -14,6 +14,7 @@ may not contain ``/usr/bin`` at all), so relying on it would break ``pkill`` /
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -28,7 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import browser, plugins, state
+from . import browser, plugins, state, watch_state
 from .config import Settings
 from .mpv_ipc import MpvClient, MpvError, MpvNotRunning
 
@@ -77,12 +78,17 @@ def _mpv_base(settings: Settings) -> str:
 LANG_ARGS = ["--alang=en,eng", "--slang=en,eng"]
 
 
-def build_launch_command(settings: Settings, playlist: Path) -> list[str]:
+def build_launch_command(
+    settings: Settings, playlist: Path, *, playlist_start: int | None = None
+) -> list[str]:
     """Construct the argv for launching mpv on ``playlist``.
 
     No ``setsid`` prefix is needed — ``Popen(start_new_session=True)`` detaches.
+    ``playlist_start`` selects the initial entry (0-based); position resume is
+    done over IPC after launch because mpv's ``--start`` applies to every
+    playlist entry, not just the first.
     """
-    return [
+    cmd = [
         _mpv_base(settings),
         f"--playlist={playlist}",
         f"--input-ipc-server={settings.mpv_socket}",
@@ -90,6 +96,9 @@ def build_launch_command(settings: Settings, playlist: Path) -> list[str]:
         *LANG_ARGS,
         "--save-position-on-quit",  # resume each file where you left off
     ]
+    if playlist_start:
+        cmd.append(f"--playlist-start={playlist_start}")
+    return cmd
 
 
 # Hosts that require a logged-in session for most content. Browser cookies
@@ -414,9 +423,11 @@ def probe_url(
     return info, info_path
 
 
-def build_file_command(settings: Settings, path: Path, title: str) -> list[str]:
+def build_file_command(
+    settings: Settings, path: Path, title: str, *, start: float | None = None
+) -> list[str]:
     """argv for playing a single local file (not a playlist)."""
-    return [
+    cmd = [
         _mpv_base(settings),
         str(path),
         f"--input-ipc-server={settings.mpv_socket}",
@@ -425,13 +436,30 @@ def build_file_command(settings: Settings, path: Path, title: str) -> list[str]:
         "--save-position-on-quit",
         f"--force-media-title={title}",
     ]
+    if start and start > 0:
+        cmd.append(f"--start={int(start)}")
+    return cmd
+
+
+def _launch_file(settings: Settings, path: Path, title: str, resume: float) -> None:
+    env = _hook_env(settings, str(path), title)
+    cmd = build_file_command(settings, path, title, start=resume or None)
+    _kill_and_launch(settings, cmd, env)
+    state.record_last_played(settings.state_file, path, name=title)
 
 
 def play_file(settings: Settings, path: Path, title: str) -> None:
-    """Play one local file (e.g. downloaded from a Telegram message)."""
-    env = _hook_env(settings, str(path), title)
-    _kill_and_launch(settings, build_file_command(settings, path, title), env)
-    state.record_last_played(settings.state_file, path, name=title)
+    """Play one local file (sync — call from a worker thread/CLI)."""
+    db_file = watch_state.db_path(settings.state_file)
+    resume = watch_state.resume_for_media(db_file, path)
+    _launch_file(settings, path, title, resume)
+
+
+async def play_file_async(settings: Settings, path: Path, title: str) -> None:
+    """Async file launch: offloads watch lookup and blocking launch work."""
+    db_file = watch_state.db_path(settings.state_file)
+    resume = await asyncio.to_thread(watch_state.resume_for_media, db_file, path)
+    await asyncio.to_thread(_launch_file, settings, path, title, resume)
 
 
 def search_youtube(settings: Settings, query: str, n: int = 5) -> list[dict]:
@@ -1027,7 +1055,9 @@ def _stop_current(settings: Settings) -> None:
             logger.warning("pkill failed: %s", exc)
 
 
-def _kill_and_launch(settings: Settings, cmd: list[str], env: dict[str, str]) -> None:
+def _kill_and_launch(
+    settings: Settings, cmd: list[str], env: dict[str, str]
+) -> subprocess.Popen:
     """Shared launch path: stop mpv, pre-hook, detached spawn, post-hook."""
     _stop_current(settings)
 
@@ -1037,7 +1067,7 @@ def _kill_and_launch(settings: Settings, cmd: list[str], env: dict[str, str]) ->
     # mpv's output goes to a per-launch log, not /dev/null — when a stream
     # fails to open, this file is the only place the reason exists.
     log_file = _log_file("tg-mpv-bot-mpv.log")
-    subprocess.Popen(
+    proc = subprocess.Popen(
         cmd,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -1049,13 +1079,43 @@ def _kill_and_launch(settings: Settings, cmd: list[str], env: dict[str, str]) ->
         log_file.close()  # the child holds its own duplicate
 
     _run_hook("post-play", settings.post_play_hook, env)
+    return proc
+
+
+def _launch_playlist(
+    settings: Settings, playlist: Path, target: watch_state.ResumeTarget | None
+) -> None:
+    start_index = target.index if target is not None else None
+    start_pos = target.position if target is not None else 0.0
+    env = _hook_env(settings, str(playlist), playlist.stem)
+    cmd = build_launch_command(settings, playlist, playlist_start=start_index)
+    proc = _kill_and_launch(settings, cmd, env)
+    if start_pos > 0:
+        # local files load quickly; reuse the pipe resume retry to land the seek
+        _spawn_seek_retry(proc, settings.mpv_socket, start_pos)
+    state.record_last_played(settings.state_file, playlist)  # for /last
 
 
 def play(settings: Settings, playlist: Path) -> None:
-    """Stop any current mpv, run hooks around a detached launch of ``playlist``."""
-    env = _hook_env(settings, str(playlist), playlist.stem)
-    _kill_and_launch(settings, build_launch_command(settings, playlist), env)
-    state.record_last_played(settings.state_file, playlist)  # for /last
+    """Stop any current mpv, run hooks around a detached launch of ``playlist``.
+
+    Synchronous API for callers already running in a worker thread; async
+    handlers should await :func:`play_async` instead.
+    """
+    target = watch_state.resume_target(
+        watch_state.db_path(settings.state_file), playlist
+    )
+    _launch_playlist(settings, playlist, target)
+
+
+async def play_async(settings: Settings, playlist: Path) -> None:
+    """Async playlist launch: offloads watch lookup and blocking launch work."""
+    target = await asyncio.to_thread(
+        watch_state.resume_target,
+        watch_state.db_path(settings.state_file),
+        playlist,
+    )
+    await asyncio.to_thread(_launch_playlist, settings, playlist, target)
 
 
 def _log_file(name: str):

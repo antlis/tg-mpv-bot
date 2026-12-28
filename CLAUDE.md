@@ -79,6 +79,13 @@ Telegram ─▶ bot.py ─▶ src/commands ─┤
   `<state dir>/subtitles/`, and never blocks playback on failures. `mpv_ipc.MpvClient.add_subtitle`
   attaches the file with `sub-add`; `/subdelay` and the panel's `subdelay±` controls (shared
   `CTL_ACTIONS`) adjust `sub-delay`.
+- `src/watch_state.py` — SQLite watch state (`watch_state.db` next to `state.json`) keyed by resolved
+  local media path: progress checkpoints, watched flag, threshold rules (`RESUME_MIN` 30s, near-end
+  >=90%), watched toggle, and Continue Watching / Next up selection from playlist order. `notify.py`
+  records progress and marks natural EOF watched; `player.py` resumes playlists via
+  `--playlist-start=<index>` + buffered seek (never global `--start` on a playlist) and direct files
+  via `--start`; `commands.py` exposes Continue rows in `/library` (`cw:<token>`) and the panel
+  `ctl:watched` toggle. URLs keep using `state.json` history/resume.
 - `src/playlists.py` — `discover()` (case-insensitive **stable** sort so global indices stay valid
   between a `/library` render and a later `/play <n>`; scans `*.m3u` directly in a playlists dir
   **and one level of nested folders**, whose name becomes the playlist's `subcategory`), `find()`
