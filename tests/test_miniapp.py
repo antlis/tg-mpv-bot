@@ -361,6 +361,38 @@ async def test_cmd_mini_sends_web_app_button(monkeypatch):
     assert button.web_app.url == "https://bot.example/mini/"
 
 
+async def test_menu_button_sync_sets_and_resets_stale_web_app():
+    from aiogram.types import MenuButtonDefault, MenuButtonWebApp, WebAppInfo
+
+    import bot
+
+    class FakeBot:
+        def __init__(self, current=None):
+            self.current = current
+            self.calls = []
+
+        async def get_chat_menu_button(self):
+            return self.current
+
+        async def set_chat_menu_button(self, menu_button=None):
+            self.calls.append(menu_button)
+
+    set_bot = FakeBot()
+    await bot._sync_menu_button(set_bot, "https://bot.example/mini/")
+    assert len(set_bot.calls) == 1
+    assert set_bot.calls[0].web_app.url == "https://bot.example/mini/"
+
+    stale = MenuButtonWebApp(text="Library", web_app=WebAppInfo(url="https://old/mini/"))
+    reset_bot = FakeBot(current=stale)
+    await bot._sync_menu_button(reset_bot, "")
+    assert len(reset_bot.calls) == 1
+    assert isinstance(reset_bot.calls[0], MenuButtonDefault)
+
+    default_bot = FakeBot(current=MenuButtonDefault())
+    await bot._sync_menu_button(default_bot, "http://invalid/mini/")
+    assert default_bot.calls == []
+
+
 async def test_cmd_mini_explains_missing_or_non_https_url(monkeypatch):
     for url, expected in [
         ("", "MINI_APP_URL"),

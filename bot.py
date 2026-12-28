@@ -21,6 +21,7 @@ from aiogram.types import (
     BotCommandScopeDefault,
     CallbackQuery,
     ErrorEvent,
+    MenuButtonDefault,
     MenuButtonWebApp,
     Message,
     WebAppInfo,
@@ -82,6 +83,36 @@ def _build_menu() -> list[BotCommand]:
         BotCommand(command="update_ytdlp", description="Update yt-dlp (when YouTube breaks)"),
         BotCommand(command="help", description="Show help"),
     ]
+
+
+async def _sync_menu_button(bot: Bot, mini_app_url: str) -> None:
+    """Set the Mini App chat menu button, clearing a stale one when disabled."""
+    if miniapp.is_https_url(mini_app_url):
+        try:
+            await asyncio.wait_for(
+                bot.set_chat_menu_button(
+                    menu_button=MenuButtonWebApp(
+                        text="Library",
+                        web_app=WebAppInfo(url=mini_app_url),
+                    )
+                ),
+                timeout=15,
+            )
+        except Exception as exc:
+            logger.warning("set_chat_menu_button failed (skipping): %s", exc)
+        return
+    if mini_app_url:
+        logger.warning("MINI_APP_URL must be an HTTPS URL — Mini App menu button reset")
+    try:
+        current = await asyncio.wait_for(bot.get_chat_menu_button(), timeout=15)
+        if not isinstance(current, MenuButtonWebApp):
+            return
+        await asyncio.wait_for(
+            bot.set_chat_menu_button(menu_button=MenuButtonDefault()),
+            timeout=15,
+        )
+    except Exception as exc:
+        logger.warning("reset_chat_menu_button failed (skipping): %s", exc)
 
 
 def _setup_logging() -> None:
@@ -184,21 +215,7 @@ async def main() -> None:
     except Exception as exc:
         logger.warning("set_my_commands failed (skipping): %s", exc)
 
-    if miniapp.is_https_url(settings.mini_app_url):
-        try:
-            await asyncio.wait_for(
-                bot.set_chat_menu_button(
-                    menu_button=MenuButtonWebApp(
-                        text="Library",
-                        web_app=WebAppInfo(url=settings.mini_app_url),
-                    )
-                ),
-                timeout=15,
-            )
-        except Exception as exc:
-            logger.warning("set_chat_menu_button failed (skipping): %s", exc)
-    elif settings.mini_app_url:
-        logger.warning("MINI_APP_URL must be an HTTPS URL — Mini App menu button skipped")
+    await _sync_menu_button(bot, settings.mini_app_url)
 
     if settings.scan_interval_min > 0:
         asyncio.create_task(_scan_loop(settings))
