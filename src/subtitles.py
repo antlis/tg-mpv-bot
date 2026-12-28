@@ -14,14 +14,16 @@ import asyncio
 import gzip
 import hashlib
 import io
+import ipaddress
 import logging
 import os
 import re
+import socket
 import tempfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 import aiohttp
 
@@ -36,7 +38,9 @@ USER_AGENT = "tg-mpv-bot/1.2"
 TIMEOUT = 10.0
 MAX_SUBTITLE_BYTES = 5 * 1024 * 1024
 MAX_DELAY = 60.0
+MAX_REDIRECTS = 3
 SUBTITLE_EXTS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
+ALLOWED_DOWNLOAD_HOSTS = ("opensubtitles.com", "opensubtitles.org")
 
 _LANG_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z]{2,4})?$")
 _EP_PATTERNS = (
@@ -249,23 +253,89 @@ async def _api_json(
         raise SubtitleError("OpenSubtitles is unreachable — try again later") from exc
 
 
-async def _get_bytes(url: str) -> bytes:
-    if not url.startswith(("http://", "https://")):
+def _is_public_ip(raw: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(raw.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return (
+        addr.is_global
+        and not addr.is_private
+        and not addr.is_loopback
+        and not addr.is_link_local
+        and not addr.is_multicast
+        and not addr.is_reserved
+        and not addr.is_unspecified
+    )
+
+
+def _validate_download_url(url: str) -> str:
+    """Only allow HTTPS download links on OpenSubtitles-owned hosts."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if parsed.scheme != "https" or not host:
         raise SubtitleError("OpenSubtitles returned an invalid download link")
+    if parsed.username or parsed.password:
+        raise SubtitleError("OpenSubtitles returned an untrusted download host")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise SubtitleError("OpenSubtitles returned an invalid download link") from exc
+    if port not in (None, 443):
+        raise SubtitleError("OpenSubtitles returned an untrusted download host")
+    if not any(
+        host == domain or host.endswith(f".{domain}") for domain in ALLOWED_DOWNLOAD_HOSTS
+    ):
+        raise SubtitleError("OpenSubtitles returned an untrusted download host")
+    return url
+
+
+async def _check_public_host(host: str, port: int) -> None:
+    """Reject download hosts resolving to private/link-local/reserved addresses."""
+    try:
+        infos = await asyncio.to_thread(
+            socket.getaddrinfo, host, port, type=socket.SOCK_STREAM
+        )
+    except OSError as exc:
+        logger.warning("Subtitle host lookup failed: %s", host)
+        raise SubtitleError("Subtitle download failed — host lookup failed") from exc
+    if not infos:
+        raise SubtitleError("Subtitle download failed — host lookup failed")
+    if not all(_is_public_ip(str(info[4][0])) for info in infos):
+        logger.warning("Blocked subtitle download host %s (non-public address)", host)
+        raise SubtitleError("OpenSubtitles returned a blocked download host")
+
+
+async def _get_bytes(url: str) -> bytes:
+    current = _validate_download_url(url)
     try:
         timeout = aiohttp.ClientTimeout(total=TIMEOUT * 2)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, headers={"User-Agent": USER_AGENT}) as resp:
-                if resp.status != 200:
-                    raise SubtitleError(f"Subtitle download failed (HTTP {resp.status})")
-                if resp.content_length and resp.content_length > MAX_SUBTITLE_BYTES:
-                    raise SubtitleError("Subtitle file is too large")
-                data = bytearray()
-                async for chunk in resp.content.iter_chunked(65536):
-                    data.extend(chunk)
-                    if len(data) > MAX_SUBTITLE_BYTES:
+            for _ in range(MAX_REDIRECTS + 1):
+                parsed = urlparse(current)
+                await _check_public_host(parsed.hostname or "", parsed.port or 443)
+                async with session.get(
+                    current, headers={"User-Agent": USER_AGENT}, allow_redirects=False
+                ) as resp:
+                    if resp.status in (301, 302, 303, 307, 308):
+                        location = resp.headers.get("Location")
+                        if not location:
+                            raise SubtitleError("Subtitle download failed — invalid redirect")
+                        current = _validate_download_url(urljoin(current, location))
+                        continue
+                    if resp.status != 200:
+                        raise SubtitleError(f"Subtitle download failed (HTTP {resp.status})")
+                    if resp.content_length and resp.content_length > MAX_SUBTITLE_BYTES:
                         raise SubtitleError("Subtitle file is too large")
-                return bytes(data)
+                    data = bytearray()
+                    async for chunk in resp.content.iter_chunked(65536):
+                        data.extend(chunk)
+                        if len(data) > MAX_SUBTITLE_BYTES:
+                            raise SubtitleError("Subtitle file is too large")
+                    return bytes(data)
+        raise SubtitleError("Subtitle download failed — too many redirects")
     except SubtitleError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -338,8 +408,9 @@ async def _download_remote(settings: Settings, file_id: int) -> tuple[bytes, str
             raise SubtitleError(f"OpenSubtitles download failed (HTTP {status})")
         link = data.get("link") if isinstance(data, dict) else None
         file_name = data.get("file_name") if isinstance(data, dict) else None
-        if not isinstance(link, str) or not link.startswith(("http://", "https://")):
+        if not isinstance(link, str):
             raise SubtitleError("OpenSubtitles returned an invalid download link")
+        _validate_download_url(link)
         if not isinstance(file_name, str) or not file_name:
             file_name = f"subtitle-{file_id}.srt"
         return await _get_bytes(link), file_name
@@ -373,13 +444,25 @@ def _cache_dir(settings: Settings) -> Path:
     return settings.state_file.parent / "subtitles"
 
 
-def _cache_stem(media_path: Path, lang: str) -> str:
-    digest = hashlib.sha1(str(media_path).encode()).hexdigest()[:16]
+def _media_key(media_path: Path) -> str:
+    """Cache key includes size + mtime so a replaced file gets a fresh subtitle."""
+    try:
+        st = media_path.stat()
+    except OSError:
+        return str(media_path)
+    return f"{media_path}|{st.st_size}|{st.st_mtime_ns}"
+
+
+def _cache_stem(media_path: Path, lang: str, media_key: str | None = None) -> str:
+    key = media_key if media_key is not None else _media_key(media_path)
+    digest = hashlib.sha1(key.encode()).hexdigest()[:16]
     return f"{digest}.{lang}"
 
 
-def _cached_file(settings: Settings, media_path: Path, lang: str) -> Path | None:
-    stem = _cache_stem(media_path, lang)
+def _cached_file(
+    settings: Settings, media_path: Path, lang: str, media_key: str | None = None
+) -> Path | None:
+    stem = _cache_stem(media_path, lang, media_key)
     for ext in SUBTITLE_EXTS:
         path = _cache_dir(settings) / f"{stem}{ext}"
         try:
@@ -417,7 +500,8 @@ async def fetch_subtitle(
     if not settings.subtitles_enabled:
         raise SubtitleError("Online subtitles are not configured")
     lang = normalize_language(lang) or lang
-    cached_path = await asyncio.to_thread(_cached_file, settings, media_path, lang)
+    media_key = await asyncio.to_thread(_media_key, media_path)
+    cached_path = await asyncio.to_thread(_cached_file, settings, media_path, lang, media_key)
     if cached_path is not None:
         return LoadedSubtitle(cached_path, lang, "", True)
     results = await search_subtitles(settings, query, lang)
@@ -426,6 +510,6 @@ async def fetch_subtitle(
         raise SubtitleError(f"No {lang} subtitles found for {query.title}")
     raw, file_name = await _download_remote(settings, best.file_id)
     data, ext = prepare_subtitle(raw, file_name)
-    dest = _cache_dir(settings) / f"{_cache_stem(media_path, lang)}{ext}"
+    dest = _cache_dir(settings) / f"{_cache_stem(media_path, lang, media_key)}{ext}"
     await asyncio.to_thread(_write_atomic, dest, data)
     return LoadedSubtitle(dest, lang, best.release, False)

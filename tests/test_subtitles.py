@@ -250,10 +250,10 @@ async def test_download_reauthenticates_once_on_401(tmp_path, monkeypatch):
             return 200, {"token": "fresh"}
         if token == "stale":
             return 401, {}
-        return 200, {"link": "https://cdn.example/sub.srt", "file_name": "sub.srt"}
+        return 200, {"link": "https://dl.opensubtitles.org/sub.srt", "file_name": "sub.srt"}
 
     async def fake_bytes(url):
-        assert url == "https://cdn.example/sub.srt"
+        assert url == "https://dl.opensubtitles.org/sub.srt"
         return b"subtitle bytes"
 
     monkeypatch.setattr(subtitles, "_api_json", fake_api)
@@ -341,6 +341,108 @@ async def test_fetch_downloads_then_reuses_cache(tmp_path, monkeypatch):
     assert second.cached is True
     assert second.path == first.path
     assert calls == [("search", "en"), ("download", 42)]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://dl.opensubtitles.org/en/download/sub/1",
+        "https://www.opensubtitles.com/download/1",
+        "https://cdn.opensubtitles.com/sub.srt",
+    ],
+)
+def test_validate_download_url_allows_opensubtitles_hosts(url):
+    assert subtitles._validate_download_url(url) == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://dl.opensubtitles.org/x.srt",
+        "file:///etc/passwd",
+        "https://evil.example/x.srt",
+        "https://opensubtitles.com.evil.example/x.srt",
+        "https://evilopensubtitles.com/x.srt",
+        "https://opensubtitles.com:8443/x.srt",
+        "https://user@opensubtitles.com/x.srt",
+        "https:///x.srt",
+    ],
+)
+def test_validate_download_url_rejects_untrusted_urls(url):
+    with pytest.raises(subtitles.SubtitleError, match="invalid|untrusted"):
+        subtitles._validate_download_url(url)
+
+
+@pytest.mark.parametrize(
+    "ip, public",
+    [
+        ("8.8.8.8", True),
+        ("2606:4700:4700::1111", True),
+        ("127.0.0.1", False),
+        ("10.0.0.1", False),
+        ("169.254.169.254", False),
+        ("172.16.0.1", False),
+        ("192.168.1.1", False),
+        ("0.0.0.0", False),
+        ("::1", False),
+        ("fe80::1", False),
+        ("fc00::1", False),
+        ("::ffff:127.0.0.1", False),
+        ("not-an-ip", False),
+    ],
+)
+def test_is_public_ip(ip, public):
+    assert subtitles._is_public_ip(ip) is public
+
+
+async def test_check_public_host_rejects_private_addresses(monkeypatch):
+    monkeypatch.setattr(
+        subtitles.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(2, 1, 6, "", ("192.168.1.20", 443))],
+    )
+    with pytest.raises(subtitles.SubtitleError, match="blocked"):
+        await subtitles._check_public_host("dl.opensubtitles.org", 443)
+
+
+async def test_check_public_host_allows_public_addresses(monkeypatch):
+    monkeypatch.setattr(
+        subtitles.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(2, 1, 6, "", ("8.8.8.8", 443))],
+    )
+    await subtitles._check_public_host("dl.opensubtitles.org", 443)
+
+
+async def test_cache_key_changes_when_media_file_changes(tmp_path, monkeypatch):
+    settings = _settings(tmp_path)
+    media = tmp_path / "movie.mkv"
+    media.write_bytes(b"one")
+    calls = []
+
+    async def fake_search(settings, query, lang):
+        calls.append("search")
+        return [subtitles.SubtitleResult(1, lang, "Release", 10, False)]
+
+    async def fake_download(settings, file_id):
+        calls.append("download")
+        return b"1\nsubtitle", "movie.srt"
+
+    monkeypatch.setattr(subtitles, "search_subtitles", fake_search)
+    monkeypatch.setattr(subtitles, "_download_remote", fake_download)
+    query = subtitles.SubtitleQuery("Movie")
+
+    first = await subtitles.fetch_subtitle(settings, media, query, "en")
+    assert first.cached is False
+    again = await subtitles.fetch_subtitle(settings, media, query, "en")
+    assert again.cached is True
+    assert calls == ["search", "download"]
+
+    media.write_bytes(b"two-different-size")
+    replaced = await subtitles.fetch_subtitle(settings, media, query, "en")
+    assert replaced.cached is False
+    assert replaced.path != first.path
+    assert calls == ["search", "download", "search", "download"]
 
 
 async def test_fetch_no_results_raises(tmp_path, monkeypatch):
