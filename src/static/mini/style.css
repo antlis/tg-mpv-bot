@@ -24,6 +24,15 @@ html, body {
 }
 
 button, input, select { font: inherit; color: inherit; }
+select {
+  color-scheme: dark;
+  background-color: var(--bg);
+  color: var(--text);
+}
+select option {
+  background-color: var(--bg);
+  color: var(--text);
+}
 
 button {
   cursor: pointer;
