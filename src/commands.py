@@ -1070,6 +1070,25 @@ def _meta_heading(meta: metadata.MediaMeta) -> str:
     return f"{icon} {meta.heading}"
 
 
+def _meta_detail_lines(meta: metadata.MediaMeta) -> list[str]:
+    lines: list[str] = []
+    facts: list[str] = []
+    if meta.rating is not None:
+        facts.append(f"⭐ {meta.rating:.1f}/10")
+    if meta.runtime is not None:
+        facts.append(f"⏱ {meta.runtime} min")
+    if meta.genres:
+        facts.append(", ".join(meta.genres[:3]))
+    if facts:
+        lines.append(" · ".join(facts))
+    if meta.cast:
+        lines.append("Cast: " + ", ".join(meta.cast[:5]))
+    if meta.creators:
+        role = "Director" if meta.kind == "movie" else "Creator"
+        lines.append(f"{role}: " + ", ".join(meta.creators[:3]))
+    return lines
+
+
 def _short_text(value: str, limit: int = _OVERVIEW_MAX) -> str:
     text = " ".join(value.split())
     if len(text) <= limit:
@@ -1080,6 +1099,9 @@ def _short_text(value: str, limit: int = _OVERVIEW_MAX) -> str:
 
 def _card_caption(meta: metadata.MediaMeta) -> str:
     caption = _meta_heading(meta)
+    detail_lines = _meta_detail_lines(meta)
+    if detail_lines:
+        caption += "\n" + "\n".join(detail_lines)
     overview = _short_text(meta.overview, 500)
     if overview:
         caption += "\n\n" + overview
@@ -1093,8 +1115,14 @@ def _panel_caption(
     lines = base.splitlines() or [heading]
     if replace_title and meta.kind == "movie":
         lines[0] = heading
+        insert_at = 1
     else:
-        lines.insert(1 if len(lines) > 1 else len(lines), heading)
+        insert_at = 1 if len(lines) > 1 else len(lines)
+        lines.insert(insert_at, heading)
+        insert_at += 1
+    detail_lines = _meta_detail_lines(meta)
+    if detail_lines:
+        lines[insert_at:insert_at] = detail_lines
     caption = "\n".join(lines).rstrip()
     overview = _short_text(meta.overview)
     if overview:

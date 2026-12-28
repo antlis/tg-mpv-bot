@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -34,6 +34,9 @@ TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
 TMDB_TIMEOUT = 5.0
 MAX_POSTER_BYTES = 5 * 1024 * 1024
 POSTER_RETRY_AFTER = 300.0
+MAX_CAST = 5
+MAX_CREATORS = 3
+META_VERSION = 2
 _POSTER_FAILED: dict[str, float] = {}
 _CACHE_LOCK = threading.Lock()
 
@@ -47,6 +50,15 @@ _MISSING = object()
 
 
 @dataclass(frozen=True)
+class MediaDetails:
+    genres: tuple[str, ...] = ()
+    cast: tuple[str, ...] = ()
+    creators: tuple[str, ...] = ()
+    runtime: int | None = None
+    rating: float | None = None
+
+
+@dataclass(frozen=True)
 class MediaMeta:
     kind: str  # "movie" or "tv"
     title: str
@@ -54,6 +66,12 @@ class MediaMeta:
     overview: str
     poster_url: str
     season: int | None = None
+    tmdb_id: int | None = None
+    genres: tuple[str, ...] = ()
+    cast: tuple[str, ...] = ()
+    creators: tuple[str, ...] = ()
+    runtime: int | None = None
+    rating: float | None = None
 
     @property
     def heading(self) -> str:
@@ -151,6 +169,9 @@ def parse_search_results(kind: str, data: object) -> list[MediaMeta]:
             if isinstance(poster_path, str) and poster_path.startswith("/")
             else ""
         )
+        tmdb_id = item.get("id")
+        if not isinstance(tmdb_id, int) or isinstance(tmdb_id, bool) or tmdb_id <= 0:
+            tmdb_id = None
         out.append(
             MediaMeta(
                 kind=kind,
@@ -158,9 +179,98 @@ def parse_search_results(kind: str, data: object) -> list[MediaMeta]:
                 year=year,
                 overview=str(overview).strip(),
                 poster_url=poster_url,
+                tmdb_id=tmdb_id,
             )
         )
     return out
+
+
+def _names(value: object, limit: int | None = None) -> tuple[str, ...]:
+    """Extract unique non-empty ``name`` strings from a TMDB list field."""
+    if not isinstance(value, list):
+        return ()
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str):
+            continue
+        name = name.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+        if limit is not None and len(out) >= limit:
+            break
+    return tuple(out)
+
+
+def _directors(credits: object) -> tuple[str, ...]:
+    if not isinstance(credits, dict) or not isinstance(credits.get("crew"), list):
+        return ()
+    out: list[str] = []
+    seen: set[str] = set()
+    for member in credits["crew"]:
+        if not isinstance(member, dict) or member.get("job") != "Director":
+            continue
+        name = member.get("name")
+        if not isinstance(name, str):
+            continue
+        name = name.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+        if len(out) >= MAX_CREATORS:
+            break
+    return tuple(out)
+
+
+def _positive_int(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def parse_details(kind: str, data: object) -> MediaDetails:
+    """Map a TMDB movie/TV detail payload to ``MediaDetails`` (pure)."""
+    if not isinstance(data, dict):
+        return MediaDetails()
+    credits = data.get("credits")
+    cast = _names(credits.get("cast"), MAX_CAST) if isinstance(credits, dict) else ()
+    if kind == "movie":
+        creators = _directors(credits)
+    else:
+        creators = _names(data.get("created_by"), MAX_CREATORS)
+
+    runtime: int | None = None
+    if kind == "movie":
+        runtime = _positive_int(data.get("runtime"))
+    else:
+        episode_runtimes = data.get("episode_run_time")
+        if isinstance(episode_runtimes, list):
+            for item in episode_runtimes:
+                runtime = _positive_int(item)
+                if runtime is not None:
+                    break
+
+    raw_rating = data.get("vote_average")
+    rating: float | None = None
+    if (
+        isinstance(raw_rating, (int, float))
+        and not isinstance(raw_rating, bool)
+        and raw_rating > 0
+    ):
+        rating = round(float(raw_rating), 1)
+    return MediaDetails(
+        genres=_names(data.get("genres")),
+        cast=cast,
+        creators=creators,
+        runtime=runtime,
+        rating=rating,
+    )
 
 
 def pick_best(candidates: list[MediaMeta], title: str, year: int | None) -> MediaMeta | None:
@@ -232,7 +342,21 @@ def _meta_to_dict(meta: MediaMeta) -> dict:
         "overview": meta.overview,
         "poster_url": meta.poster_url,
         "season": meta.season,
+        "tmdb_id": meta.tmdb_id,
+        "genres": list(meta.genres),
+        "cast": list(meta.cast),
+        "creators": list(meta.creators),
+        "runtime": meta.runtime,
+        "rating": meta.rating,
     }
+
+
+def _tuple_from_raw(value: object) -> tuple[str, ...] | None:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return None
+    return tuple(item.strip() for item in value if item.strip())
 
 
 def _meta_from_dict(raw: object) -> MediaMeta | None:
@@ -250,6 +374,28 @@ def _meta_from_dict(raw: object) -> MediaMeta | None:
     poster_url = raw.get("poster_url") or ""
     if not isinstance(overview, str) or not isinstance(poster_url, str):
         return None
+    tmdb_id = raw.get("tmdb_id")
+    if tmdb_id is not None and _positive_int(tmdb_id) is None:
+        return None
+    genres = _tuple_from_raw(raw.get("genres"))
+    cast = _tuple_from_raw(raw.get("cast"))
+    creators = _tuple_from_raw(raw.get("creators"))
+    if genres is None or cast is None or creators is None:
+        return None
+    runtime = raw.get("runtime")
+    if runtime is not None:
+        runtime = _positive_int(runtime)
+        if runtime is None:
+            return None
+    rating = raw.get("rating")
+    if rating is not None:
+        if (
+            not isinstance(rating, (int, float))
+            or isinstance(rating, bool)
+            or rating <= 0
+        ):
+            return None
+        rating = round(float(rating), 1)
     return MediaMeta(
         kind=kind,
         title=title.strip(),
@@ -257,6 +403,12 @@ def _meta_from_dict(raw: object) -> MediaMeta | None:
         overview=overview.strip(),
         poster_url=poster_url,
         season=season,
+        tmdb_id=tmdb_id,
+        genres=genres,
+        cast=cast,
+        creators=creators,
+        runtime=runtime,
+        rating=rating,
     )
 
 
@@ -271,6 +423,8 @@ def _playlist_fingerprint(path: Path) -> str | None:
 def _cache_lookup(cache: dict, key: str, fingerprint: str) -> object:
     entry = cache.get(key)
     if not isinstance(entry, dict) or entry.get("fingerprint") != fingerprint:
+        return _MISSING
+    if entry.get("version") != META_VERSION:
         return _MISSING
     if "meta" not in entry:
         return _MISSING
@@ -325,18 +479,38 @@ async def _tmdb_search(
 ) -> list[MediaMeta] | None:
     endpoint = "movie" if kind == "movie" else "tv"
     params = {"query": title, "include_adult": "false"}
-    headers: dict[str, str] | None = None
-    # TMDB v3 keys only work as api_key query params; v4 JWT tokens use Bearer auth.
-    if "." in api_key:
-        headers = {"Authorization": f"Bearer {api_key}"}
-    else:
-        params["api_key"] = api_key
+    auth_params, headers = _tmdb_auth(api_key)
+    params.update(auth_params)
     if year is not None:
         params["year" if kind == "movie" else "first_air_date_year"] = str(year)
     data = await _get_json(f"{TMDB_API_BASE}/search/{endpoint}", params, headers)
     if data is None:
         return None
     return parse_search_results(kind, data)
+
+
+def _tmdb_auth(api_key: str) -> tuple[dict[str, str], dict[str, str] | None]:
+    # TMDB v3 keys only work as api_key query params; v4 JWT tokens use Bearer auth.
+    if "." in api_key:
+        return {}, {"Authorization": f"Bearer {api_key}"}
+    return {"api_key": api_key}, None
+
+
+async def _tmdb_details(
+    kind: str, tmdb_id: int, api_key: str
+) -> MediaDetails | None:
+    if _positive_int(tmdb_id) is None:
+        return None
+    endpoint = "movie" if kind == "movie" else "tv"
+    params = {"append_to_response": "credits"}
+    auth_params, headers = _tmdb_auth(api_key)
+    params.update(auth_params)
+    data = await _get_json(
+        f"{TMDB_API_BASE}/{endpoint}/{tmdb_id}", params, headers
+    )
+    if data is None:
+        return None
+    return parse_details(kind, data)
 
 
 async def resolve(settings, playlist: Playlist) -> MediaMeta | None:
@@ -368,19 +542,30 @@ async def resolve(settings, playlist: Playlist) -> MediaMeta | None:
         if meta is None:
             continue
         if candidate_kind == "tv" and season is not None:
-            meta = MediaMeta(
-                kind=meta.kind,
-                title=meta.title,
-                year=meta.year,
-                overview=meta.overview,
-                poster_url=meta.poster_url,
-                season=season,
+            meta = replace(meta, season=season)
+        if meta.tmdb_id is not None:
+            details = await _tmdb_details(
+                meta.kind, meta.tmdb_id, settings.tmdb_api_key
             )
-        entry = {"fingerprint": fingerprint, "meta": _meta_to_dict(meta)}
+            if details is None:
+                return meta  # transient detail failure: retry instead of caching incomplete data
+            meta = replace(
+                meta,
+                genres=details.genres,
+                cast=details.cast,
+                creators=details.creators,
+                runtime=details.runtime,
+                rating=details.rating,
+            )
+        entry = {
+            "version": META_VERSION,
+            "fingerprint": fingerprint,
+            "meta": _meta_to_dict(meta),
+        }
         await asyncio.to_thread(_store_cache_entry, cache_file, key, entry)
         return meta
 
-    entry = {"fingerprint": fingerprint, "meta": None}
+    entry = {"version": META_VERSION, "fingerprint": fingerprint, "meta": None}
     await asyncio.to_thread(_store_cache_entry, cache_file, key, entry)
     return None
 
