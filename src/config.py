@@ -164,6 +164,9 @@ class Settings:
     # a LAN / Tailscale address).
     remote_play_token: str = ""
     remote_play_bind: str = "127.0.0.1:8085"
+    # Telegram Mini App (src/miniapp.py): public HTTPS URL of the /mini/ page.
+    # May be set together with or without REMOTE_PLAY_TOKEN. Empty = off.
+    mini_app_url: str = ""
     # Optional TMDB v3 API key: enables movie/show/cartoon posters and
     # descriptions in /library cards and the now-playing panel. Empty = off.
     tmdb_api_key: str = ""
@@ -244,6 +247,7 @@ def get_settings() -> Settings:
         ytdlp_update_days=int(os.environ.get("YTDL_UPDATE_DAYS", "0") or "0"),
         remote_play_token=os.environ.get("REMOTE_PLAY_TOKEN", "").strip(),
         remote_play_bind=os.environ.get("REMOTE_PLAY_BIND", "127.0.0.1:8085").strip() or "127.0.0.1:8085",
+        mini_app_url=os.environ.get("MINI_APP_URL", "").strip(),
         tmdb_api_key=os.environ.get("TMDB_API_KEY", "").strip(),
         opensubtitles_api_key=os.environ.get("OPENSUBTITLES_API_KEY", "").strip(),
         opensubtitles_username=os.environ.get("OPENSUBTITLES_USERNAME", "").strip(),

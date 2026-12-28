@@ -1,0 +1,466 @@
+"""Telegram Mini App: initData auth, HTTP API, static UI, and bot command."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlencode
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from src import commands, miniapp, player, playlists, remote
+from src.config import Settings
+from src.mpv_ipc import MpvError, MpvNotRunning
+
+TOKEN = "123456:test-token"
+
+
+def make_init_data(
+    *,
+    user_id: int = 42,
+    token: str = TOKEN,
+    auth_date: int | None = None,
+    first_name: str = "Test",
+) -> str:
+    fields = {
+        "auth_date": str(int(time.time()) if auth_date is None else auth_date),
+        "query_id": "AAH-test",
+        "user": json.dumps(
+            {"id": user_id, "first_name": first_name, "username": "tester"},
+            separators=(",", ":"),
+        ),
+    }
+    check_string = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    fields["hash"] = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+
+def auth_headers(user_id: int = 42, *, token: str = TOKEN) -> dict[str, str]:
+    return {"X-Telegram-Init-Data": make_init_data(user_id=user_id, token=token)}
+
+
+# ── initData validation ──────────────────────────────────────────────
+
+
+def test_valid_init_data_returns_user():
+    user = miniapp.validate_init_data(make_init_data(user_id=42), TOKEN)
+    assert user == miniapp.MiniUser(id=42, first_name="Test", username="tester")
+
+
+def test_init_data_rejects_wrong_token_and_tampering():
+    raw = make_init_data()
+    with pytest.raises(ValueError):
+        miniapp.validate_init_data(raw, "wrong-token")
+    with pytest.raises(ValueError):
+        miniapp.validate_init_data(raw.replace("Test", "Evil"), TOKEN)
+
+
+def test_init_data_rejects_expired_and_future_dates():
+    now = 1_700_000_000
+    with pytest.raises(ValueError):
+        miniapp.validate_init_data(
+            make_init_data(auth_date=now - miniapp.INIT_DATA_MAX_AGE - 1), TOKEN, now=now
+        )
+    with pytest.raises(ValueError):
+        miniapp.validate_init_data(
+            make_init_data(auth_date=now + miniapp.INIT_DATA_FUTURE_SKEW + 1), TOKEN, now=now
+        )
+    # A small clock skew in the future is accepted.
+    user = miniapp.validate_init_data(
+        make_init_data(auth_date=now + 20), TOKEN, now=now
+    )
+    assert user.id == 42
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "not-a-query",
+        "a=1&a=2",
+        "auth_date=1",
+        urlencode({"auth_date": "1", "user": json.dumps({"id": 42})}),
+        urlencode({"auth_date": "1", "user": "not-json", "hash": "x"}),
+    ],
+)
+def test_init_data_rejects_malformed_payloads(raw):
+    with pytest.raises(ValueError):
+        miniapp.validate_init_data(raw, TOKEN)
+
+
+def test_init_data_rejects_bad_user_payloads():
+    for user in ({"id": True}, {"id": 0}, {"id": "42"}, {"first_name": "x"}, []):
+        fields = {"auth_date": str(int(time.time())), "user": json.dumps(user)}
+        check = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
+        secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
+        fields["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        with pytest.raises(ValueError):
+            miniapp.validate_init_data(urlencode(fields), TOKEN)
+
+
+def test_mini_app_url_helper():
+    assert miniapp.is_mini_app_url("https://bot.example/mini/") is True
+    assert miniapp.is_mini_app_url("https://bot.example/mini") is True
+    assert miniapp.is_mini_app_url("http://bot.example/mini/") is False
+    assert miniapp.is_mini_app_url("ftp://bot.example/mini/") is False
+    assert miniapp.is_mini_app_url("https://bot.example/other") is False
+    assert miniapp.is_mini_app_url("https://bot.example/mini/?x=1") is False
+    assert miniapp.is_mini_app_url("https://bot.example/mini/#frag") is False
+    assert miniapp.is_mini_app_url("https://user:pass@bot.example/mini/") is False
+    assert miniapp.is_mini_app_url("") is False
+
+
+# ── HTTP API ─────────────────────────────────────────────────────────
+
+
+class FakeMpvClient:
+    status: dict = {
+        "playing": True,
+        "title": "Heat",
+        "position": 12.5,
+        "duration": 100.0,
+        "paused": False,
+        "volume": 80.0,
+    }
+    error: Exception | None = None
+    calls: list = []
+
+    def __init__(self, socket_path: str) -> None:
+        self.socket_path = socket_path
+
+    def read_status(self):
+        if self.error is not None:
+            raise self.error
+        return dict(self.status)
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        def call(*args):
+            if self.error is not None:
+                raise self.error
+            self.calls.append((name, args))
+
+        return call
+
+
+@pytest.fixture
+def fake_mpv(monkeypatch):
+    monkeypatch.setattr(remote, "MpvClient", FakeMpvClient)
+    monkeypatch.setattr(FakeMpvClient, "calls", [])
+    monkeypatch.setattr(FakeMpvClient, "error", None)
+    monkeypatch.setattr(FakeMpvClient, "status", dict(FakeMpvClient.status))
+    return FakeMpvClient
+
+
+@pytest.fixture
+def app_settings(tmp_path: Path) -> Settings:
+    playlists = tmp_path / "movie" / "playlists"
+    playlists.mkdir(parents=True)
+    (playlists / "Heat (1995).m3u").write_text("x\n")
+    return Settings(
+        bot_token=TOKEN,
+        allowed_users=[42],
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[playlists],
+        state_file=tmp_path / "state.json",
+    )
+
+
+@pytest.fixture
+async def client(app_settings: Settings):
+    async with TestClient(TestServer(remote.make_app(app_settings))) as c:
+        yield c
+
+
+async def test_static_ui_and_redirect_need_no_auth(client):
+    page = await client.get("/mini/")
+    assert page.status == 200
+    assert "telegram-web-app.js" in await page.text()
+
+    js = await client.get("/mini/static/app.js")
+    assert js.status == 200
+    assert "api/status" in await js.text()
+
+    css = await client.get("/mini/static/style.css")
+    assert css.status == 200
+
+    redirect = await client.get("/mini", allow_redirects=False)
+    assert redirect.status == 302
+    assert redirect.headers["Location"] == "/mini/"
+
+
+async def test_api_requires_valid_init_data(client):
+    resp = await client.get("/mini/api/me")
+    assert resp.status == 401
+    assert (await resp.json()) == {"ok": False, "error": "unauthorized"}
+
+    resp = await client.get("/mini/api/me", headers=auth_headers(token="wrong"))
+    assert resp.status == 401
+
+    # Authorization: tma is also accepted.
+    header = {"Authorization": f"tma {make_init_data()}"}
+    resp = await client.get("/mini/api/me", headers=header)
+    assert resp.status == 200
+
+
+async def test_api_enforces_allowed_users(client):
+    resp = await client.get("/mini/api/me", headers=auth_headers(user_id=42))
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["user"] == {"id": 42, "first_name": "Test", "username": "tester"}
+
+    denied = await client.get("/mini/api/me", headers=auth_headers(user_id=99))
+    assert denied.status == 403
+    assert (await denied.json()) == {"ok": False, "error": "forbidden"}
+
+
+async def test_api_without_allowlist_accepts_any_valid_user(tmp_path):
+    settings = Settings(
+        bot_token=TOKEN,
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[],
+    )
+    async with TestClient(TestServer(remote.make_app(settings))) as client:
+        resp = await client.get("/mini/api/me", headers=auth_headers(user_id=99))
+        assert resp.status == 200
+
+
+async def test_library_lists_playlists_without_paths(client):
+    resp = await client.get("/mini/api/library", headers=auth_headers())
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["categories"] == ["movie"]
+    playlist = body["playlists"][0]
+    assert playlist["id"]
+    assert "/" not in playlist["id"]
+    assert playlist["name"] == "Heat (1995)"
+    assert playlist["display"] == "Heat (1995)"
+    assert playlist["category"] == "movie"
+    assert playlist["subcategory"] is None
+    assert "/" not in playlist["name"]
+
+
+async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv):
+    resp = await client.get("/mini/api/status", headers=auth_headers())
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["ok"] is True
+    assert body["playing"] is True
+    assert body["title"] == "Heat"
+    assert body["queue"] is None
+
+    fake_mpv.error = MpvNotRunning("mpv is not running")
+    down = await client.get("/mini/api/status", headers=auth_headers())
+    assert down.status == 503
+    assert (await down.json())["error"] == "mpv is not running"
+
+
+async def test_play_validates_id_and_launches(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(player, "play", lambda settings, path: calls.append(path))
+    library = await (await client.get("/mini/api/library", headers=auth_headers())).json()
+    playlist_id = library["playlists"][0]["id"]
+
+    resp = await client.post("/mini/api/play", json={"id": playlist_id}, headers=auth_headers())
+    assert resp.status == 200
+    assert (await resp.json())["title"] == "Heat (1995)"
+    assert calls and calls[0].name == "Heat (1995).m3u"
+
+    for body in ({}, {"id": ""}, {"id": 0}, {"id": "missing"}, {"id": True}):
+        bad = await client.post("/mini/api/play", json=body, headers=auth_headers())
+        assert bad.status == 400, body
+    not_json = await client.post(
+        "/mini/api/play", data="nope", headers=auth_headers()
+    )
+    assert not_json.status == 400
+    assert len(calls) == 1
+
+
+async def test_play_resolves_playlist_id_after_library_reorder(tmp_path, monkeypatch):
+    playlists_dir = tmp_path / "movie" / "playlists"
+    playlists_dir.mkdir(parents=True)
+    (playlists_dir / "A.m3u").write_text("x\n")
+    (playlists_dir / "B.m3u").write_text("x\n")
+    settings = Settings(
+        bot_token=TOKEN,
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[playlists_dir],
+    )
+    calls = []
+    monkeypatch.setattr(player, "play", lambda settings, path: calls.append(path))
+    original_discover = playlists.discover
+
+    async with TestClient(TestServer(remote.make_app(settings))) as client:
+        body = await (await client.get("/mini/api/library", headers=auth_headers())).json()
+        first = body["playlists"][0]
+        monkeypatch.setattr(
+            playlists,
+            "discover",
+            lambda dirs: list(reversed(original_discover(dirs))),
+        )
+        resp = await client.post("/mini/api/play", json={"id": first["id"]}, headers=auth_headers())
+        assert resp.status == 200
+        assert calls and calls[0].name == f"{first['name']}.m3u"
+
+
+async def test_ctl_runs_shared_actions(client, fake_mpv):
+    resp = await client.post(
+        "/mini/api/ctl", json={"action": "toggle"}, headers=auth_headers()
+    )
+    assert resp.status == 200
+    assert await resp.json() == {"ok": True, "action": "toggle"}
+    assert fake_mpv.calls == [("toggle_pause", ())]
+
+    fake_mpv.calls.clear()
+    resp = await client.post(
+        "/mini/api/ctl",
+        json={"action": "seek", "position": 42.5},
+        headers=auth_headers(),
+    )
+    assert resp.status == 200
+    assert fake_mpv.calls == [("seek_absolute", (42.5,))]
+
+    before = list(fake_mpv.calls)
+    bad = await client.post(
+        "/mini/api/ctl", json={"action": "explode"}, headers=auth_headers()
+    )
+    assert bad.status == 400
+    assert "toggle" in (await bad.json())["error"]
+    assert fake_mpv.calls == before
+
+
+async def test_ctl_maps_mpv_errors(client, fake_mpv):
+    fake_mpv.error = MpvNotRunning("mpv is not running")
+    resp = await client.post(
+        "/mini/api/ctl", json={"action": "toggle"}, headers=auth_headers()
+    )
+    assert resp.status == 503
+
+    fake_mpv.error = MpvError("property unavailable")
+    resp = await client.post(
+        "/mini/api/ctl", json={"action": "toggle"}, headers=auth_headers()
+    )
+    assert resp.status == 422
+    assert (await resp.json())["error"] == "property unavailable"
+
+
+async def test_mini_app_routes_disabled_with_only_remote_token():
+    settings = Settings(bot_token=TOKEN, remote_play_token="remote-secret", playlist_dirs=[])
+    async with TestClient(TestServer(remote.make_app(settings))) as client:
+        assert (await client.get("/mini/")).status == 404
+        assert (await client.get("/mini/static/app.js")).status == 404
+        assert (await client.get("/mini/api/me", headers=auth_headers())).status == 404
+        assert (await client.post("/mini/api/ctl", json={"action": "toggle"}, headers=auth_headers())).status == 404
+
+
+async def test_remote_routes_remain_bearer_gated_with_mini_app(app_settings):
+    app = remote.make_app(app_settings)
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.get("/status")).status == 401
+        empty_bearer = {"Authorization": "Bearer "}
+        assert (await client.get("/status", headers=empty_bearer)).status == 401
+        assert (await client.post("/play", json={})).status == 401
+        assert (await client.post("/ctl", json={"action": "toggle"})).status == 401
+
+
+def test_enabled_when_either_remote_token_or_mini_app_url_is_set():
+    assert remote.enabled(Settings(bot_token="x")) is False
+    assert remote.enabled(Settings(bot_token="x", remote_play_token="t")) is True
+    assert remote.enabled(Settings(bot_token="x", mini_app_url="https://x/mini/")) is True
+    assert remote.enabled(Settings(bot_token="x", mini_app_url="http://x/mini/")) is False
+    assert remote.enabled(Settings(bot_token="x", mini_app_url="https://x/other")) is False
+
+
+# ── bot command ──────────────────────────────────────────────────────
+
+
+class FakeMessage:
+    def __init__(self) -> None:
+        self.replies: list[tuple[str, dict]] = []
+
+    async def reply(self, text: str, **kwargs) -> None:
+        self.replies.append((text, kwargs))
+
+
+async def test_cmd_mini_sends_web_app_button(monkeypatch):
+    monkeypatch.setattr(
+        commands,
+        "get_settings",
+        lambda: SimpleNamespace(mini_app_url="https://bot.example/mini/"),
+    )
+    message = FakeMessage()
+    await commands.cmd_mini(message)
+    text, kwargs = message.replies[0]
+    assert "Mini App" in text
+    button = kwargs["reply_markup"].inline_keyboard[0][0]
+    assert button.web_app.url == "https://bot.example/mini/"
+
+
+async def test_menu_button_sync_sets_and_resets_stale_web_app(tmp_path):
+    from aiogram.types import MenuButtonDefault, MenuButtonWebApp, WebAppInfo
+
+    import bot
+
+    class FakeBot:
+        def __init__(self, current=None):
+            self.current = current
+            self.calls = []
+
+        async def get_chat_menu_button(self):
+            return self.current
+
+        async def set_chat_menu_button(self, menu_button=None):
+            self.calls.append(menu_button)
+
+    state_file = tmp_path / "state.json"
+    set_bot = FakeBot()
+    await bot._sync_menu_button(set_bot, "https://bot.example/mini/", state_file)
+    assert len(set_bot.calls) == 1
+    assert set_bot.calls[0].web_app.url == "https://bot.example/mini/"
+
+    shop = MenuButtonWebApp(text="Shop", web_app=WebAppInfo(url="https://bot.example/shop/"))
+    shop_bot = FakeBot(current=shop)
+    await bot._sync_menu_button(shop_bot, "", state_file)
+    assert shop_bot.calls == []
+
+    stale = MenuButtonWebApp(text="Library", web_app=WebAppInfo(url="https://bot.example/mini/"))
+    reset_bot = FakeBot(current=stale)
+    await bot._sync_menu_button(reset_bot, "", state_file)
+    assert len(reset_bot.calls) == 1
+    assert isinstance(reset_bot.calls[0], MenuButtonDefault)
+
+    default_bot = FakeBot(current=MenuButtonDefault())
+    await bot._sync_menu_button(default_bot, "http://invalid/mini/", state_file)
+    assert default_bot.calls == []
+
+    other_library = MenuButtonWebApp(
+        text="Library", web_app=WebAppInfo(url="https://other.example/mini/")
+    )
+    other_bot = FakeBot(current=other_library)
+    await bot._sync_menu_button(other_bot, "", state_file)
+    assert other_bot.calls == []
+
+
+async def test_cmd_mini_explains_missing_or_non_https_url(monkeypatch):
+    for url, expected in [
+        ("", "MINI_APP_URL"),
+        ("http://bot.example/mini/", "HTTPS"),
+        ("https://bot.example/other", "/mini/"),
+    ]:
+        monkeypatch.setattr(
+            commands,
+            "get_settings",
+            lambda url=url: SimpleNamespace(mini_app_url=url),
+        )
+        message = FakeMessage()
+        await commands.cmd_mini(message)
+        assert expected in message.replies[0][0]
+        assert "reply_markup" not in message.replies[0][1]

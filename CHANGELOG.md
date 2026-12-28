@@ -5,6 +5,11 @@ Notable changes to **tg-mpv-bot**. Format based on
 
 ## [Unreleased]
 ### Added
+- **Telegram Mini App** (optional `MINI_APP_URL`): `/mini` opens a mobile web UI served at `/mini/`
+  by the existing aiohttp server. Browse/search the library, play playlists, see now playing and use
+  transport/volume/seek/stop controls. API requests authenticate with Telegram `initData`
+  (HMAC-SHA256 with `BOT_TOKEN`) and enforce `ALLOWED_USERS`; an HTTPS reverse proxy is required.
+  Without `MINI_APP_URL`, `/mini` explains how to configure it and no menu button is registered.
 - **Watch state with Continue Watching / Next up.** Local media progress is stored in a SQLite
   database next to `state.json` (keyed by resolved file path). `/library` shows up to 3
   Continue Watching / Next up rows; playlist and single-file launches resume at the saved position or

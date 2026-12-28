@@ -117,6 +117,29 @@ def notify_enabled(state_file: Path) -> bool:
     return bool(_read_doc(state_file).get("notify_enabled", True))
 
 
+def set_mini_app_menu_button(state_file: Path, url: str, text: str) -> None:
+    doc = _read_doc(state_file)
+    doc["mini_app_menu_button"] = {"url": url, "text": text}
+    _write_doc(state_file, doc)
+
+
+def mini_app_menu_button(state_file: Path) -> dict | None:
+    value = _read_doc(state_file).get("mini_app_menu_button")
+    if (
+        isinstance(value, dict)
+        and isinstance(value.get("url"), str)
+        and isinstance(value.get("text"), str)
+    ):
+        return value
+    return None
+
+
+def clear_mini_app_menu_button(state_file: Path) -> None:
+    doc = _read_doc(state_file)
+    if doc.pop("mini_app_menu_button", None) is not None:
+        _write_doc(state_file, doc)
+
+
 def history(state_file: Path) -> list[HistoryEntry]:
     """Watch history, newest first. Local playlists that no longer exist on
     disk are dropped (library reorganised); URLs always survive."""

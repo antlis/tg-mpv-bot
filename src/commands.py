@@ -32,9 +32,11 @@ from aiogram.types import (
     CallbackQuery,
     ForceReply,
     FSInputFile,
+    InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaPhoto,
     Message,
+    WebAppInfo,
 )
 
 from . import (
@@ -73,6 +75,7 @@ from .keyboards import (
     subcategories_keyboard,
     yt_results_keyboard,
 )
+from .miniapp import is_mini_app_url
 from .mpv_ipc import CTL_ACTIONS, MpvClient, MpvError, MpvNotRunning
 
 logger = logging.getLogger(__name__)
@@ -1566,6 +1569,32 @@ def _library_keyboard(pls: list[playlists.Playlist], entries):
     )
 
 
+@router.message(Command("mini", "app"))
+async def cmd_mini(message: Message) -> None:
+    """Open the Telegram Mini App (library + remote control)."""
+    url = get_settings().mini_app_url
+    if not url:
+        await message.reply(
+            "📱 Mini App is off — set MINI_APP_URL to its public HTTPS URL "
+            "(for example https://your-host/mini/) and restart the bot."
+        )
+        return
+    if not is_mini_app_url(url):
+        await message.reply(
+            "📱 MINI_APP_URL must be an HTTPS URL ending in /mini/ "
+            "(Telegram requires HTTPS for Mini Apps)."
+        )
+        return
+    await message.reply(
+        "📱 Open the Mini App:",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="Open Mini App", web_app=WebAppInfo(url=url))]
+            ]
+        ),
+    )
+
+
 @router.message(Command("library", "browse"))
 async def cmd_list(message: Message) -> None:
     pls = await asyncio.to_thread(_all_playlists, refresh=True)
@@ -2359,6 +2388,7 @@ async def cmd_help(message: Message) -> None:
     text = (
         "🎬 <b>tg-mpv-bot</b> — mpv remote control\n\n"
         "<b>/library</b> — browse playlists with Continue Watching / Next up rows\n"
+        "<b>/mini</b> — open the Telegram Mini App (library + remote control)\n"
         "<b>/play</b> &lt;query&gt; — play by number or name\n"
         "<b>/search</b> [category] &lt;text&gt; — find playlists, tap to play\n"
         "<b>/last</b> — resume the last-played playlist/stream\n"
