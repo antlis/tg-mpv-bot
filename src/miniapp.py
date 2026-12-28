@@ -296,6 +296,11 @@ _AUTH_HTML = """<!doctype html>
     h1 { margin: 6px 0 18px; font-size: 24px; }
     p { color: var(--muted); }
     .err { color: var(--danger); }
+    .loading { display: flex; flex-direction: column; align-items: center; gap: 12px;
+      padding: 48px 0; color: var(--muted); }
+    .spinner { width: 28px; height: 28px; border: 3px solid var(--border);
+      border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
     label { display: block; margin: 18px 0 6px; font-size: 13px; color: var(--muted); }
     input { width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
       background: var(--surface); color: var(--text); font: inherit; }
@@ -306,14 +311,20 @@ _AUTH_HTML = """<!doctype html>
 <body>
   <main class="auth">
     <div class="eyebrow">tg-mpv-bot</div>
-    <h1>Sign in</h1>
-    <p id="hint">Opening from Telegram…</p>
-    <p id="err" class="err" __ERR_HIDDEN__>__ERROR__</p>
-    <form id="form" hidden>
-      <label for="token">Browser access token</label>
-      <input id="token" type="password" autocomplete="off" required>
-      <button type="submit">Open Mini App</button>
-    </form>
+    <div id="loading" class="loading" aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <p>Opening Mini App…</p>
+    </div>
+    <section id="signin" hidden>
+      <h1>Sign in</h1>
+      <p id="hint">Opening from Telegram…</p>
+      <p id="err" class="err" __ERR_HIDDEN__>__ERROR__</p>
+      <form id="form" hidden>
+        <label for="token">Browser access token</label>
+        <input id="token" type="password" autocomplete="off" required>
+        <button type="submit">Open Mini App</button>
+      </form>
+    </section>
   </main>
   <script>
   (() => {
@@ -322,6 +333,12 @@ _AUTH_HTML = """<!doctype html>
     const err = document.getElementById("err");
     const hint = document.getElementById("hint");
     const input = document.getElementById("token");
+    const loading = document.getElementById("loading");
+    const signin = document.getElementById("signin");
+    function showSignin() {
+      loading.hidden = true;
+      signin.hidden = false;
+    }
     async function login(body) {
       try {
         const res = await fetch("/mini/api/session", {
@@ -339,11 +356,13 @@ _AUTH_HTML = """<!doctype html>
         err.hidden = false;
         form.hidden = false;
         hint.hidden = true;
+        showSignin();
       } catch (_) {
         err.textContent = "Sign-in failed";
         err.hidden = false;
         form.hidden = false;
         hint.hidden = true;
+        showSignin();
       }
     }
     form.addEventListener("submit", (event) => {
@@ -356,6 +375,7 @@ _AUTH_HTML = """<!doctype html>
     } else {
       hint.textContent = 'Open /mini in the bot and tap "Open in browser", or paste the token from that link.';
       form.hidden = false;
+      showSignin();
     }
   })();
   </script>
