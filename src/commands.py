@@ -37,7 +37,18 @@ from aiogram.types import (
     Message,
 )
 
-from . import download, generate, keyboards, metadata, player, playlists, recorder, state, subtitles
+from . import (
+    download,
+    generate,
+    keyboards,
+    metadata,
+    player,
+    playlists,
+    recorder,
+    state,
+    subtitles,
+    watch_state,
+)
 from .config import get_settings
 from .gta_radio import GTA_STATIONS, all_stations, station_art_url
 from .keyboards import (
@@ -656,7 +667,7 @@ async def cmd_random(message: Message, command: CommandObject) -> None:
         pool = [p for p in pls if p.category == cat]
     pl = random.choice(pool)
     _remember_chat(message)
-    await asyncio.to_thread(player.play, get_settings(), pl.path)
+    await player.play_async(get_settings(), pl.path)
     await _reply_playing(
         message, f"🎲 Random pick: {pl.display}  ({pl.category})", pl=pl
     )
@@ -1195,8 +1206,12 @@ async def _send_panel(message: Message, *, edit: bool = False) -> None:
     """Render the now-playing panel (status text + transport buttons)."""
     state, err = await _ipc(_panel_state)
     body, paused, media_path = state if state else (err, None, None)
+    watched = await _watched_for_path(media_path)
     kb = now_playing_keyboard(
-        paused, recording=_is_recording(), upload=get_settings().enable_upload
+        paused,
+        recording=_is_recording(),
+        upload=get_settings().enable_upload,
+        watched=watched,
     )
     meta, poster = await _meta_and_poster(await _current_playlist(media_path))
     caption = _panel_caption(body, meta, replace_title=True) if meta else body
@@ -1239,18 +1254,21 @@ async def cmd_info(message: Message) -> None:
 
 
 async def panel_markup() -> InlineKeyboardMarkup:
-    """Current transport keyboard — pause state fetched best-effort.
+    """Current transport keyboard — pause/watched state fetched best-effort.
 
     Used by the short "▶ Playing: …" confirmations so every playback-started
     message carries the controls (WarMusicBot's control_panel behaviour); an
     unreachable mpv just renders the neutral ``⏯`` toggle. Shared with the
     IPTV card and the notification listener.
     """
-    paused, _ = await _ipc(lambda c: c._safe_get("pause"))
+    result, _ = await _ipc(lambda c: (c._safe_get("pause"), c._safe_get("path")))
+    paused, media_path = result if result else (None, None)
+    watched = await _watched_for_path(media_path)
     return now_playing_keyboard(
         paused if isinstance(paused, bool) else None,
         recording=_is_recording(),
         upload=get_settings().enable_upload,
+        watched=watched,
     )
 
 
@@ -1463,6 +1481,18 @@ async def cb_ctl(query: CallbackQuery) -> None:
         await _toggle_record(query.message)
         await _send_panel(query.message, edit=True)
         return
+    if action == "watched":  # flip local watch-state flag for the current file
+        media_path, err = await _ipc(lambda c: c._safe_get("path"))
+        if err or not media_path:
+            await query.answer(err or "Nothing playing", show_alert=True)
+            return
+        watched = await asyncio.to_thread(_toggle_watched_state, str(media_path))
+        if watched is None:
+            await query.answer("Only local media has watch state", show_alert=True)
+            return
+        await query.answer("✅ Marked watched" if watched else "↩ Marked unwatched")
+        await _send_panel(query.message, edit=True)
+        return
     fn = CTL_ACTIONS.get(action)  # the table remote POST /ctl shares
     if fn is None:
         await query.answer()
@@ -1506,15 +1536,46 @@ def _continue_label() -> str | None:
     return e.name if e.is_url else playlists.prettify(e.name)
 
 
+def _watch_db() -> Path:
+    return watch_state.db_path(get_settings().state_file)
+
+
+def _toggle_watched_state(media_path: str) -> bool | None:
+    target = state.active_local_target(get_settings().state_file, media_path)
+    return watch_state.toggle_watched(_watch_db(), media_path, target)
+
+
+async def _watched_for_path(media_path: str | None) -> bool | None:
+    if not media_path:
+        return None
+    return await asyncio.to_thread(
+        watch_state.watched_status, _watch_db(), media_path
+    )
+
+
+async def _continue_watching_entries(limit: int | None = 3):
+    return await asyncio.to_thread(
+        watch_state.continue_watching, _watch_db(), limit
+    )
+
+
+def _library_keyboard(pls: list[playlists.Playlist], entries):
+    continue_label = None if entries else _continue_label()
+    return categories_keyboard(
+        pls, continue_label=continue_label, continue_entries=entries
+    )
+
+
 @router.message(Command("library", "browse"))
 async def cmd_list(message: Message) -> None:
     pls = await asyncio.to_thread(_all_playlists, refresh=True)
+    entries = await _continue_watching_entries()
     text = (
         f"📋 {len(pls)} playlists — pick a category:"
         if pls
         else "📋 Library — pick a category (or Radio):"
     )
-    await message.reply(text, reply_markup=categories_keyboard(pls, _continue_label()))
+    await message.reply(text, reply_markup=_library_keyboard(pls, entries))
 
 
 @router.callback_query(F.data == "noop")
@@ -1525,6 +1586,7 @@ async def cb_noop(query: CallbackQuery) -> None:
 @router.callback_query(F.data == "cats")
 async def cb_categories(query: CallbackQuery) -> None:
     pls = await asyncio.to_thread(_all_playlists)
+    entries = await _continue_watching_entries()
     text = (
         f"📋 {len(pls)} playlists — pick a category:"
         if pls
@@ -1532,9 +1594,24 @@ async def cb_categories(query: CallbackQuery) -> None:
     )
     await query.message.edit_text(
         text,
-        reply_markup=categories_keyboard(pls, _continue_label()),
+        reply_markup=_library_keyboard(pls, entries),
     )
     await query.answer()
+
+
+@router.callback_query(F.data.startswith("cw:"))
+async def cb_continue(query: CallbackQuery) -> None:
+    token = query.data[len("cw:") :]
+    if not re.fullmatch(r"[0-9a-f]{16}", token):
+        await query.answer("Invalid button", show_alert=True)
+        return
+    entries = await _continue_watching_entries(limit=None)
+    entry = next((e for e in entries if e.token == token), None)
+    if entry is None:
+        await query.answer("Continue list changed — run /library again", show_alert=True)
+        return
+    await query.answer(entry.display[:60])
+    await _replay(query.message, entry.target)
 
 
 @router.callback_query(F.data.startswith("c:"))
@@ -1612,7 +1689,7 @@ async def cb_play(query: CallbackQuery) -> None:
     ):
         return
     _remember_chat(query.message)
-    await asyncio.to_thread(player.play, get_settings(), pl.path)
+    await player.play_async(get_settings(), pl.path)
     await _reply_playing(query.message, f"▶ Playing: {pl.display}", pl=pl)
 
 
@@ -1644,7 +1721,7 @@ async def cb_media_play(query: CallbackQuery) -> None:
         return
     await query.answer(f"▶ {pl.display[:60]}")
     _remember_chat(query.message)
-    await asyncio.to_thread(player.play, get_settings(), pl.path)
+    await player.play_async(get_settings(), pl.path)
     meta, poster = await _meta_and_poster(pl)
     kb = await panel_markup()
     base = f"▶ Playing: {pl.display}"
@@ -1692,7 +1769,7 @@ async def cmd_play(message: Message, command: CommandObject) -> None:
         await message.reply(f"❌ No playlist matching '{query}'. Try /library")
         return
     _remember_chat(message)
-    await asyncio.to_thread(player.play, get_settings(), pl.path)
+    await player.play_async(get_settings(), pl.path)
     await _reply_playing(message, f"▶ Playing: {pl.display}", pl=pl)
 
 
@@ -1738,11 +1815,11 @@ async def _replay(message: Message, target: str) -> None:
     path = Path(target)
     title = playlists.prettify(path.stem)
     if path.suffix.lower() == ".m3u":
-        await asyncio.to_thread(player.play, get_settings(), path)
+        await player.play_async(get_settings(), path)
         pl = await asyncio.to_thread(_playlist_for_path, path)
         await _reply_playing(message, f"▶ Playing: {title}", pl=pl)
         return
-    await asyncio.to_thread(player.play_file, get_settings(), path, path.stem)
+    await player.play_file_async(get_settings(), path, path.stem)
     await _reply_playing(message, f"▶ Playing: {title}")
 
 
@@ -2031,7 +2108,7 @@ async def msg_media_file(message: Message) -> None:
 
     _remember_chat(message)
     title = Path(name).stem
-    await asyncio.to_thread(player.play_file, get_settings(), path, title)
+    await player.play_file_async(get_settings(), path, title)
     await _edit_playing(note, f"▶ Playing: {title}")
     await asyncio.to_thread(_prune_api_files, path)  # old media = disk leak
 
@@ -2281,7 +2358,7 @@ async def cmd_scan(message: Message) -> None:
 async def cmd_help(message: Message) -> None:
     text = (
         "🎬 <b>tg-mpv-bot</b> — mpv remote control\n\n"
-        "<b>/library</b> — browse playlists with buttons\n"
+        "<b>/library</b> — browse playlists with Continue Watching / Next up rows\n"
         "<b>/play</b> &lt;query&gt; — play by number or name\n"
         "<b>/search</b> [category] &lt;text&gt; — find playlists, tap to play\n"
         "<b>/last</b> — resume the last-played playlist/stream\n"

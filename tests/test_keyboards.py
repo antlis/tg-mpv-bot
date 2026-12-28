@@ -98,6 +98,46 @@ def test_categories_keyboard_continue_row():
     assert categories_keyboard(pls).inline_keyboard[0][0].callback_data == "c:0"
 
 
+def test_categories_keyboard_continue_entries_take_priority():
+    from src.watch_state import ContinueEntry, token_for
+
+    pls = make_flat({"cartoons": 1})
+    entries = [
+        ContinueEntry(
+            target="/v/show.m3u",
+            media_path="/v/s01e01.mkv",
+            title="Deadwood",
+            episode="Deadwood S01E01",
+            position=120.0,
+            duration=3000.0,
+            kind="continue",
+            updated_at=2,
+            token=token_for("/v/show.m3u"),
+        ),
+        ContinueEntry(
+            target="/v/movie.m3u",
+            media_path="/v/movie.mkv",
+            title="Movie",
+            episode="",
+            position=0.0,
+            duration=None,
+            kind="next",
+            updated_at=1,
+            token=token_for("/v/movie.m3u"),
+        ),
+    ]
+    kb = categories_keyboard(
+        pls, continue_label="Stale history", continue_entries=entries
+    )
+    first = kb.inline_keyboard[0][0]
+    assert first.text == "▶ Continue: Deadwood — Deadwood S01E01"
+    assert first.callback_data == f"cw:{token_for('/v/show.m3u')}"
+    second = kb.inline_keyboard[1][0]
+    assert second.text == "⏭ Next up: Movie"
+    assert second.callback_data == f"cw:{token_for('/v/movie.m3u')}"
+    assert kb.inline_keyboard[2][0].callback_data == "c:0"
+
+
 def test_flat_category_keyboard_play_and_back():
     pls = make_flat({"cartoons": 3})
     kb = playlists_keyboard(pls, ci=0, si=None, page=0)
@@ -166,8 +206,8 @@ def test_every_panel_button_has_a_handler():
     from src.keyboards import now_playing_keyboard
     from src.mpv_ipc import CTL_ACTIONS
 
-    handled = set(CTL_ACTIONS) | {"record", "snap", "upload", "close"}
-    kb = now_playing_keyboard()
+    handled = set(CTL_ACTIONS) | {"record", "snap", "upload", "close", "watched"}
+    kb = now_playing_keyboard(watched=False)
     actions = {
         b.callback_data[len("ctl:"):]
         for row in kb.inline_keyboard
@@ -182,6 +222,23 @@ def test_mute_and_unmute_are_separate_buttons():
 
     datas = [b.callback_data for row in now_playing_keyboard().inline_keyboard for b in row]
     assert "ctl:mute" in datas and "ctl:unmute" in datas
+
+
+def test_watched_toggle_button_reflects_state():
+    from src.keyboards import now_playing_keyboard
+
+    def watched_button(watched):
+        buttons = [
+            b
+            for row in now_playing_keyboard(watched=watched).inline_keyboard
+            for b in row
+            if b.callback_data == "ctl:watched"
+        ]
+        return buttons[0].text if buttons else None
+
+    assert watched_button(False) == "✅ Watched"
+    assert watched_button(True) == "↩ Unwatched"
+    assert watched_button(None) is None
 
 
 def test_play_pause_toggle_label_reflects_state():

@@ -3,6 +3,14 @@
 Notable changes to **tg-mpv-bot**. Format based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+### Added
+- **Watch state with Continue Watching / Next up.** Local media progress is stored in a SQLite
+  database next to `state.json` (keyed by resolved file path). `/library` shows up to 3
+  Continue Watching / Next up rows; playlist and single-file launches resume at the saved position or
+  next unwatched episode; natural EOF marks an item watched; the now-playing panel gets a
+  `✅ Watched` / `↩ Unwatched` toggle. URLs keep their existing history/checkpoint resume.
+
 ## [1.18.0] — 2026-12-28
 ### Added
 - **Richer TMDB media details**: matched movie/show cards and now-playing panels also show

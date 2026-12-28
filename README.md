@@ -20,6 +20,7 @@ socket](https://mpv.io/manual/stable/#json-ipc) directly from Python.
   seek-to-%, volume, mute, tracks, 📸 shot, ⏺ clip, 📥 upload, 🗑 close
 - 📜 **Episode picker**, ▶ **continue watching**, 📸 **frame screenshots**
 - 🕘 **Watch history** (`/history`) — last 20 items, paginated; tap to replay, copy URL, or delete
+- ▶️ **Continue Watching / Next up** — per-file watch state (SQLite) remembers progress, marks finished episodes watched, resumes playlists at the right episode/position, and adds a `✅ Watched` / `↩ Unwatched` toggle to the panel
 - 💬 **Subtitles** — stream captions are fetched automatically; for local movies/shows, `/sub <lang>` downloads an OpenSubtitles track and the panel's `−0.5s` / `+0.5s` buttons (or `/subdelay`) fix sync
 - ⏺ **Record** the current video (→ H.264 mp4) or radio (→ voice message) and get it in chat
 - 📺 **Live TV (IPTV)** — `/iptv <name>` searches 50 000+ channels from the [iptv-org](https://github.com/iptv-org/iptv) public catalogue and streams them live via mpv; channel logo sent as a photo card
@@ -58,11 +59,11 @@ the bot makes only outbound connections (unless you opt in to the
 
 | Command | Description |
 |---------|-------------|
-| `/library` | Browse playlists with inline buttons (by category), or tap 🔍 Search and reply with a title |
+| `/library` | Browse playlists with inline buttons (by category), or tap 🔍 Search and reply with a title. Local watch state adds up to 3 Continue Watching / Next up rows at the top |
 | `/play <query>` | Search & play by name or number |
 | `/mpv <query>` | Alias for `/play` |
 | `/search [category] <text>` | List all matching playlists as play buttons (e.g. `/search tutorials docker`) |
-| `/last` | Resume the last-played playlist or stream — playlist positions via mpv, stream positions via the bot's own 15s checkpoints |
+| `/last` | Resume the last-played playlist or stream — watch state picks the next/resumed episode and position for local playlists; stream positions use the bot's own 15s checkpoints |
 | `/history`, `/recent` | Last 20 played — paginated (8/page), tap title to replay, icon to copy URL/path, 🗑 to delete |
 | `/notify` | Toggle notifications: "⏭ Now playing: 5/12 — …" on episode change, "✅ Finished" at the end |
 | `/url <link>` | Stream a URL via yt-dlp — or just **send a link** as a message |
@@ -70,7 +71,7 @@ the bot makes only outbound connections (unless you opt in to the
 | `/radio [search]` | Internet radio — 165 in-game GTA stations grouped per game (GTA 1 → GTA 6) with artwork, or the presets (full SomaFM catalog, Radio Record, FIP, KEXP, …; yours via `RADIO_STATIONS`), or search ~50k stations on [radio-browser.info](https://www.radio-browser.info) |
 | `/iptv [search]` | Live TV — search 50 000+ channels from the [iptv-org](https://github.com/iptv-org/iptv) public catalogue and stream live; `/iptv` with no args shows links to browse channels by country/category |
 | *(send a video/audio file)* | Downloads and plays it — >20 MB needs `API_SERVER_URL` (local Bot API server) |
-| `/info` | Now-playing panel with inline transport buttons — the same panel is attached to every "▶ Playing" / "📻 Tuned to" / "📺 Now streaming" message and to "⏭ Now playing" notifications (📸 frame shot, 📥 upload to chat, 🔈 unmute, 🗑 close included) |
+| `/info` | Now-playing panel with inline transport buttons — the same panel is attached to every "▶ Playing" / "📻 Tuned to" / "📺 Now streaming" message and to "⏭ Now playing" notifications (📸 frame shot, 📥 upload to chat, ✅ Watched/↩ Unwatched toggle, 🔈 unmute, 🗑 close included) |
 | `/shot` | Send a screenshot of the current frame to the chat |
 | `/record [duration]` · `/record START END` | Record what's playing — video → H.264 mp4, radio/audio → voice message — and send it to the chat. Run again (or tap ⏺ Stop) to finish; auto-stops at 1 h. `duration` accepts `30m`, `1h`, `HH:MM:SS`; `START END` (e.g. `01:30:00 02:00:00`) clips a specific range for local files — live streams use the duration and ignore the start |
 | `/toggle` | Play/pause toggle (one command) |
@@ -409,7 +410,7 @@ Only `BOT_TOKEN` is required.
 | `REMOTE_PLAY_BIND` | `127.0.0.1:8085` | `host:port` the remote play API listens on (a LAN or Tailscale address to reach it from other machines) |
 | `TMDB_API_KEY` | *(none, metadata off)* | Free TMDB v3 API key for movie/show/cartoon posters, descriptions, cast, genres, rating and runtime (cached in the state directory) |
 | `OPENSUBTITLES_API_KEY` / `OPENSUBTITLES_USERNAME` / `OPENSUBTITLES_PASSWORD` | *(none, off)* | OpenSubtitles REST credentials (consumer API key + site login) enabling `/sub <lang>` to fetch subtitles for local media, cached under `<state dir>/subtitles/`; all three required |
-| `STATE_FILE` | `~/.local/state/tg-mpv-bot/state.json` | Watch history / notification target |
+| `STATE_FILE` | `~/.local/state/tg-mpv-bot/state.json` | Watch history / notification target; the SQLite watch state lives next to it as `watch_state.db` |
 | `LOCK_FILE` | `/tmp/tg-mpv-bot.lock` | Single-instance lock |
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
@@ -503,8 +504,9 @@ uv run ruff check .
 | `src/player.py` | Launch mpv (pkill + pre/post-play hooks + detached spawn) |
 | `src/remote.py` | Remote play API: `POST /play`, `GET /status`, `POST /ctl` behind a bearer token (off unless `REMOTE_PLAY_TOKEN` is set) |
 | `src/remote_queue.py` | The queue behind `POST /play` with `urls`: starts the next link when mpv ends one |
-| `src/keyboards.py` | Inline-keyboard builders for browsing and watch history |
+| `src/keyboards.py` | Inline-keyboard builders for browsing, watch history, and Continue Watching |
 | `src/state.py` | Watch history state (JSON) — record, query, delete entries |
+| `src/watch_state.py` | Local watch state (SQLite `watch_state.db`) — progress, watched flag, playlist resume/Next up |
 | `docker-compose.yml` | Docker deployment (host networking + X11 bind) |
 | `Dockerfile` | Container build (Python 3.11 + mpv + i3-wm + xdotool) |
 | `flake.nix`, `packaging/nix/` | Nix package (`.#default`, `.#with-browser`), dev shell, home-manager module |

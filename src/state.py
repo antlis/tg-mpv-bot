@@ -142,6 +142,32 @@ def last_played(state_file: Path) -> str | None:
     return entries[0].target if entries else None
 
 
+def active_local_target(
+    state_file: Path, media_path: str | None = None
+) -> str | None:
+    """Playlist target for the current local playback (or direct file target)."""
+    entries = history(state_file)
+    if not entries or entries[0].is_url:
+        return None
+    target = Path(entries[0].target)
+    if target.suffix.lower() == ".m3u":
+        if media_path is None:
+            return None
+        from .watch_state import playlist_contains
+
+        return (
+            str(target)
+            if playlist_contains(target, media_path)
+            else None
+        )
+    if media_path is not None:
+        try:
+            if target.resolve() == Path(media_path).resolve():
+                return str(target)
+        except OSError:
+            pass
+    return None
+
 
 def delete_history_entry(state_file: Path, target: str) -> None:
     """Remove one entry from the watch history by target URL/path."""
