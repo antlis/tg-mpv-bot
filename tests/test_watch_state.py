@@ -53,12 +53,17 @@ def test_progress_roundtrip_and_resume_target(tmp_path):
 
 def test_non_local_and_url_media_are_ignored(tmp_path):
     db = _db(tmp_path)
-    url = "https://www.youtube.com/watch?v=x"
-    watch_state.record_progress(db, url, 200.0, 1000.0)
-    assert watch_state.get_entry(db, url) is None
-    assert watch_state.watched_status(db, url) is None
-    assert watch_state.toggle_watched(db, url) is None
-    assert watch_state.mark_watched(db, url) is None
+    for url in (
+        "https://www.youtube.com/watch?v=x",
+        "rtsp://camera/live",
+        "rtmp://server/app",
+        "ftp://host/file.mkv",
+    ):
+        watch_state.record_progress(db, url, 200.0, 1000.0)
+        assert watch_state.get_entry(db, url) is None
+        assert watch_state.watched_status(db, url) is None
+        assert watch_state.toggle_watched(db, url) is None
+        assert watch_state.mark_watched(db, url) is None
     assert watch_state.continue_watching(db) == []
 
 
@@ -79,6 +84,19 @@ def test_progress_near_end_marks_watched_and_resets_position(tmp_path):
     assert entry.watched is True
     assert entry.position == 0.0
     assert watch_state.resume_for_media(db, movie) == 0.0
+    assert watch_state.continue_watching(db) == []
+
+
+def test_manual_watched_survives_later_progress_checkpoints(tmp_path):
+    db = _db(tmp_path)
+    movie = _episode(tmp_path, "Movie")
+    watch_state.record_progress(db, movie, 300.0, 1000.0)
+    assert watch_state.toggle_watched(db, movie) is True
+    watch_state.record_progress(db, movie, 310.0, 1000.0)
+    entry = watch_state.get_entry(db, movie)
+    assert entry.watched is True
+    assert entry.manual_watched is True
+    assert entry.position == 0.0
     assert watch_state.continue_watching(db) == []
 
 

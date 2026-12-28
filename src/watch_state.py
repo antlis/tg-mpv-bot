@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS watch_state (
     position REAL NOT NULL DEFAULT 0,
     duration REAL,
     watched INTEGER NOT NULL DEFAULT 0,
+    manual_watched INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_watch_state_playlist
@@ -53,6 +54,7 @@ class WatchEntry:
     duration: float | None
     watched: bool
     updated_at: int
+    manual_watched: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,19 +95,30 @@ def token_for(target: str | Path) -> str:
     return hashlib.sha1(str(target).encode()).hexdigest()[:16]
 
 
-def _local_path(raw: object) -> str | None:
+def _local_text(raw: object) -> str | None:
+    """Return a local path string or ``None`` for URLs/non-file schemes."""
     if raw is None:
         return None
     text = str(raw).strip()
-    if not text or text.startswith(("http://", "https://")):
+    if not text:
         return None
-    if text.startswith("file://"):
-        parsed = urlparse(text)
+    parsed = urlparse(text)
+    scheme = parsed.scheme.lower()
+    if scheme and scheme != "file":
+        return None
+    if scheme == "file":
         if parsed.netloc not in ("", "localhost"):
             return None
         text = unquote(parsed.path)
         if not text:
             return None
+    return text
+
+
+def _local_path(raw: object) -> str | None:
+    text = _local_text(raw)
+    if text is None:
+        return None
     try:
         path = Path(text).expanduser().resolve(strict=False)
     except OSError:
@@ -114,16 +127,9 @@ def _local_path(raw: object) -> str | None:
 
 
 def _entry_path(entry: str, playlist_dir: Path) -> str | None:
-    text = entry.strip()
-    if not text or text.startswith(("http://", "https://")):
+    text = _local_text(entry)
+    if text is None:
         return None
-    if text.startswith("file://"):
-        parsed = urlparse(text)
-        if parsed.netloc not in ("", "localhost"):
-            return None
-        text = unquote(parsed.path)
-        if not text:
-            return None
     path = Path(text)
     if not path.is_absolute():
         path = playlist_dir / path
@@ -159,6 +165,14 @@ def _connection(db_file: Path):
         conn = sqlite3.connect(str(path), timeout=5.0)
         conn.row_factory = sqlite3.Row
         conn.executescript(_SCHEMA)
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(watch_state)")
+        }
+        if "manual_watched" not in columns:
+            conn.execute(
+                "ALTER TABLE watch_state "
+                "ADD COLUMN manual_watched INTEGER NOT NULL DEFAULT 0"
+            )
         yield conn
     finally:
         if conn is not None:
@@ -173,6 +187,7 @@ def _row_to_entry(row: sqlite3.Row) -> WatchEntry:
         duration=float(row["duration"]) if row["duration"] is not None else None,
         watched=bool(row["watched"]),
         updated_at=int(row["updated_at"] or 0),
+        manual_watched=bool(row["manual_watched"]),
     )
 
 
@@ -196,18 +211,21 @@ def _upsert(
     position: float,
     duration: float | None,
     watched: bool,
+    manual_watched: bool,
     updated_at: int,
 ) -> None:
     conn.execute(
         """
         INSERT INTO watch_state
-            (media_path, playlist_path, position, duration, watched, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+            (media_path, playlist_path, position, duration, watched,
+             manual_watched, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(media_path) DO UPDATE SET
             playlist_path = excluded.playlist_path,
             position = excluded.position,
             duration = excluded.duration,
             watched = excluded.watched,
+            manual_watched = excluded.manual_watched,
             updated_at = excluded.updated_at
         """,
         (
@@ -216,6 +234,7 @@ def _upsert(
             float(position),
             duration,
             int(watched),
+            int(manual_watched),
             int(updated_at),
         ),
     )
@@ -246,13 +265,19 @@ def record_progress(
             ).fetchone()
             existing = _row_to_entry(row) if row is not None else None
             watched = existing.watched if existing is not None else False
+            manual = existing.manual_watched if existing is not None else False
             if dur is None and existing is not None:
                 dur = existing.duration
-            if dur is not None and pos >= dur * WATCHED_FRACTION:
+            if watched and manual:
+                # explicit panel/mark_watched wins over later automatic checkpoints
+                pos = 0.0
+            elif dur is not None and pos >= dur * WATCHED_FRACTION:
                 watched = True
+                manual = False
                 pos = 0.0
             elif pos >= RESUME_MIN:
                 watched = False
+                manual = False
             stored_playlist = (
                 playlist
                 or (existing.playlist_path if existing is not None else None)
@@ -265,6 +290,7 @@ def record_progress(
                 position=pos,
                 duration=dur,
                 watched=watched,
+                manual_watched=manual,
                 updated_at=now,
             )
             conn.commit()
@@ -302,6 +328,7 @@ def _set_watched(
                 position=0.0,
                 duration=duration,
                 watched=watched,
+                manual_watched=watched,
                 updated_at=now,
             )
             conn.commit()
@@ -357,6 +384,7 @@ def toggle_watched(
                 position=0.0,
                 duration=duration,
                 watched=new_watched,
+                manual_watched=new_watched,
                 updated_at=int(time.time()),
             )
             conn.commit()

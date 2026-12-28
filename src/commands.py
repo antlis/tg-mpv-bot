@@ -1607,7 +1607,11 @@ async def cb_continue(query: CallbackQuery) -> None:
         return
     entries = await _continue_watching_entries(limit=None)
     entry = next((e for e in entries if e.token == token), None)
-    if entry is None or not Path(entry.target).is_file():
+    if entry is None:
+        await query.answer("Continue list changed — run /library again", show_alert=True)
+        return
+    exists = await asyncio.to_thread(Path(entry.target).is_file)
+    if not exists:
         await query.answer("Continue list changed — run /library again", show_alert=True)
         return
     await query.answer(entry.display[:60])
