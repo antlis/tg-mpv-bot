@@ -3,7 +3,7 @@
 Notable changes to **tg-mpv-bot**. Format based on
 [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [1.18.0] — 2026-12-28
 ### Added
 - **Richer TMDB media details**: matched movie/show cards and now-playing panels also show
   rating, runtime, genres, top-billed cast and director/creator when `TMDB_API_KEY` is set.
