@@ -104,11 +104,16 @@ def test_init_data_rejects_bad_user_payloads():
             miniapp.validate_init_data(urlencode(fields), TOKEN)
 
 
-def test_https_url_helper():
-    assert miniapp.is_https_url("https://bot.example/mini/") is True
-    assert miniapp.is_https_url("http://bot.example/mini/") is False
-    assert miniapp.is_https_url("ftp://bot.example/mini/") is False
-    assert miniapp.is_https_url("") is False
+def test_mini_app_url_helper():
+    assert miniapp.is_mini_app_url("https://bot.example/mini/") is True
+    assert miniapp.is_mini_app_url("https://bot.example/mini") is True
+    assert miniapp.is_mini_app_url("http://bot.example/mini/") is False
+    assert miniapp.is_mini_app_url("ftp://bot.example/mini/") is False
+    assert miniapp.is_mini_app_url("https://bot.example/other") is False
+    assert miniapp.is_mini_app_url("https://bot.example/mini/?x=1") is False
+    assert miniapp.is_mini_app_url("https://bot.example/mini/#frag") is False
+    assert miniapp.is_mini_app_url("https://user:pass@bot.example/mini/") is False
+    assert miniapp.is_mini_app_url("") is False
 
 
 # ── HTTP API ─────────────────────────────────────────────────────────
@@ -397,6 +402,7 @@ async def test_cmd_mini_explains_missing_or_non_https_url(monkeypatch):
     for url, expected in [
         ("", "MINI_APP_URL"),
         ("http://bot.example/mini/", "HTTPS"),
+        ("https://bot.example/other", "/mini/"),
     ]:
         monkeypatch.setattr(
             commands,

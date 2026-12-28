@@ -87,7 +87,7 @@ def _build_menu() -> list[BotCommand]:
 
 async def _sync_menu_button(bot: Bot, mini_app_url: str) -> None:
     """Set the Mini App chat menu button, clearing a stale one when disabled."""
-    if miniapp.is_https_url(mini_app_url):
+    if miniapp.is_mini_app_url(mini_app_url):
         try:
             await asyncio.wait_for(
                 bot.set_chat_menu_button(
@@ -102,7 +102,7 @@ async def _sync_menu_button(bot: Bot, mini_app_url: str) -> None:
             logger.warning("set_chat_menu_button failed (skipping): %s", exc)
         return
     if mini_app_url:
-        logger.warning("MINI_APP_URL must be an HTTPS URL — Mini App menu button reset")
+        logger.warning("MINI_APP_URL must be an HTTPS URL ending in /mini/ — menu button reset")
     try:
         current = await asyncio.wait_for(bot.get_chat_menu_button(), timeout=15)
         if not isinstance(current, MenuButtonWebApp):

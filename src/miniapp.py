@@ -44,15 +44,23 @@ class MiniUser:
 MINI_USER_KEY = web.RequestKey("mini_user", MiniUser)
 
 
-def is_https_url(url: str) -> bool:
-    """Whether ``url`` is an absolute HTTPS URL (Telegram's Mini App requirement)."""
+def is_mini_app_url(url: str) -> bool:
+    """Whether ``url`` is an absolute HTTPS URL for the ``/mini`` page."""
     if not isinstance(url, str) or not url.strip():
         return False
     try:
         parsed = urlsplit(url)
     except ValueError:
         return False
-    return parsed.scheme == "https" and bool(parsed.netloc)
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.netloc)
+        and not parsed.username
+        and not parsed.password
+        and parsed.path in ("/mini", "/mini/")
+        and not parsed.query
+        and not parsed.fragment
+    )
 
 
 def validate_init_data(

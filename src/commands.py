@@ -64,7 +64,7 @@ from .keyboards import (
     subcategories_keyboard,
     yt_results_keyboard,
 )
-from .miniapp import is_https_url
+from .miniapp import is_mini_app_url
 from .mpv_ipc import CTL_ACTIONS, MpvClient, MpvError, MpvNotRunning
 
 logger = logging.getLogger(__name__)
@@ -1519,9 +1519,10 @@ async def cmd_mini(message: Message) -> None:
             "(for example https://your-host/mini/) and restart the bot."
         )
         return
-    if not is_https_url(url):
+    if not is_mini_app_url(url):
         await message.reply(
-            "📱 MINI_APP_URL must be an HTTPS URL — Telegram requires HTTPS for Mini Apps."
+            "📱 MINI_APP_URL must be an HTTPS URL ending in /mini/ "
+            "(Telegram requires HTTPS for Mini Apps)."
         )
         return
     await message.reply(
