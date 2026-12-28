@@ -21,7 +21,7 @@ import logging
 
 from aiogram import Bot
 
-from . import state
+from . import state, watch_state
 from .config import Settings
 from .mpv_ipc import MpvClient
 
@@ -106,16 +106,54 @@ async def _now_playing(settings: Settings, attempts: int = 6) -> str | None:
     return None
 
 
-async def _checkpoint_position(settings: Settings) -> None:
-    """Save the current position onto the newest history entry (stream resume)."""
+def _playback_info(settings: Settings) -> dict | None:
+    """Current path/position/duration from mpv, or ``None`` if unavailable."""
     try:
-        pos = await asyncio.to_thread(
-            lambda: MpvClient(settings.mpv_socket)._safe_get("time-pos")
-        )
+        client = MpvClient(settings.mpv_socket)
+        return {
+            "path": client._safe_get("path"),
+            "position": client._safe_get("time-pos"),
+            "duration": client._safe_get("duration"),
+        }
     except Exception:  # noqa: BLE001 — mpv may be mid-restart
+        return None
+
+
+def _watch_playlist_target(settings: Settings, media_path: str | None) -> str | None:
+    return state.active_local_target(settings.state_file, media_path)
+
+
+async def _checkpoint_position(settings: Settings) -> None:
+    """Save the current position for URL history and local watch state."""
+    info = await asyncio.to_thread(_playback_info, settings)
+    if not info:
         return
-    if isinstance(pos, (int, float)) and pos > 0:
-        state.update_position(settings.state_file, pos)
+    pos = info["position"]
+    if not isinstance(pos, (int, float)) or pos <= 0:
+        return
+    state.update_position(settings.state_file, pos)
+    path = info["path"]
+    if isinstance(path, str) and path:
+        await asyncio.to_thread(
+            watch_state.record_progress,
+            watch_state.db_path(settings.state_file),
+            path,
+            float(pos),
+            info["duration"],
+            _watch_playlist_target(settings, path),
+        )
+
+
+async def _mark_current_watched(settings: Settings, media_path: str | None) -> None:
+    """Mark a finished local file watched (called on natural EOF)."""
+    if not media_path:
+        return
+    await asyncio.to_thread(
+        watch_state.mark_watched,
+        watch_state.db_path(settings.state_file),
+        media_path,
+        _watch_playlist_target(settings, media_path),
+    )
 
 
 async def run(bot: Bot, settings: Settings) -> None:
@@ -131,6 +169,8 @@ async def run(bot: Bot, settings: Settings) -> None:
         # Whatever is on right now feeds the eventual "Finished" message
         # (events buffer in the socket while we look).
         last_title: str | None = await _now_playing(settings, attempts=2)
+        initial = await asyncio.to_thread(_playback_info, settings)
+        current_path: str | None = initial.get("path") if initial else None
         try:
             while True:
                 try:
@@ -151,6 +191,13 @@ async def run(bot: Bot, settings: Settings) -> None:
                 except ValueError:
                     continue
                 action = monitor.on_event(msg)
+                if (
+                    msg.get("event") == "end-file"
+                    and msg.get("reason") == "eof"
+                    and current_path
+                ):
+                    await _mark_current_watched(settings, current_path)
+                    current_path = None
                 if action == "advanced":
                     label = await _now_playing(settings)
                     if label:
@@ -163,9 +210,13 @@ async def run(bot: Bot, settings: Settings) -> None:
                         bot, settings,
                         f"⚠️ Playback error{f' after: {last_title}' if last_title else ''}",
                     )
-                elif msg.get("event") == "file-loaded" and last_title is None:
-                    # remember what's on for the eventual "Finished" message
-                    last_title = await _now_playing(settings, attempts=2)
+                elif msg.get("event") == "file-loaded":
+                    info = await asyncio.to_thread(_playback_info, settings)
+                    if info and isinstance(info.get("path"), str):
+                        current_path = info["path"]
+                    if last_title is None:
+                        # remember what's on for the eventual "Finished" message
+                        last_title = await _now_playing(settings, attempts=2)
         except (OSError, asyncio.IncompleteReadError):
             pass
         finally:

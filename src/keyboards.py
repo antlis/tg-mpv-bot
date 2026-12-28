@@ -25,6 +25,7 @@ clashes (≤64 bytes):
     eps:<pg>             → page <pg> of the episode picker
     spd:<value>          → set playback speed (e.g. spd:1.5)
     h:<i>                → replay watch-history entry #i (newest-first order)
+    cw:<token>           → resume a Continue Watching / Next up entry
     hcp:<i>              → send raw URL/path of history entry #i (for copying)
     hdel:<i>:<pg>        → delete watch-history entry #i, re-render page <pg>
     hp:<pg>              → navigate history to page <pg>
@@ -37,7 +38,9 @@ clashes (≤64 bytes):
     lsearch              → prompt for a library search (reply handled as /search)
     cats / noop          → back to categories / inert (page counter)
 
-``/search`` results reuse the same ``pl:<global_index>`` buttons, so a
+    ``cw:<token>`` entries are derived from the SQLite watch-state DB (one row
+    per playlist/file) and launch through the same resume-aware player path.
+    ``/search`` results reuse the same ``pl:<global_index>`` buttons, so a
 search hit plays through the exact same callback path as a browse tap.
 
 ``ci`` / ``si`` index the case-insensitively sorted category / subcategory
@@ -51,6 +54,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .playlists import Playlist, prettify
 from .state import HistoryEntry
+from .watch_state import ContinueEntry
 
 PER_PAGE = 8
 MAX_SEARCH_RESULTS = 12
@@ -106,7 +110,10 @@ def page_slice(items: list[int], page: int, per_page: int = PER_PAGE) -> list[in
 
 # ── keyboards ────────────────────────────────────────────────────────
 def now_playing_keyboard(
-    paused: bool | None = None, recording: bool = False, upload: bool = True
+    paused: bool | None = None,
+    recording: bool = False,
+    upload: bool = True,
+    watched: bool | None = None,
 ) -> InlineKeyboardMarkup:
     """Transport controls for the now-playing panel (callback data `ctl:<action>`).
 
@@ -117,6 +124,7 @@ def now_playing_keyboard(
     blind — same shape as WarMusicBot's panel. The last row also carries
     📸 (screenshot the current frame), 📥 (upload what's playing to the chat)
     and 🗑 (delete this panel). ``upload=False`` (ENABLE_UPLOAD=false) drops 📥.
+    ``watched`` adds the local-media watched toggle (``None`` hides it).
     """
     def b(text: str, action: str) -> InlineKeyboardButton:
         return InlineKeyboardButton(text=text, callback_data=f"ctl:{action}")
@@ -129,14 +137,17 @@ def now_playing_keyboard(
         last_row.append(b("📥", "upload"))
     last_row += [b("⏹", "stop"), b("🗑", "close")]
 
-    return InlineKeyboardMarkup(inline_keyboard=[
+    rows = [
         [b("⏮", "prev"), b("⏪", "back"), b(toggle, "toggle"), b("⏩", "fwd"), b("⏭", "next")],
         [b("0%", "p0"), b("25%", "p25"), b("50%", "p50"), b("75%", "p75")],
         [b("🔉", "voldown"), b("🔇", "mute"), b("🔈", "unmute"), b("🔊", "volup")],
         [b("💬", "sub"), b("🎧", "audio"), b("🔀", "shuffle"), b("🔁", "loop"), b("🔄", "refresh")],
         [b("💬 −0.5s", "subdelay-"), b("💬 +0.5s", "subdelay+")],
-        last_row,
-    ])
+    ]
+    if watched is not None:
+        rows.append([b("↩ Unwatched" if watched else "✅ Watched", "watched")])
+    rows.append(last_row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def media_card_keyboard(token: str) -> InlineKeyboardMarkup:
@@ -426,10 +437,22 @@ def episodes_keyboard(
 
 
 def categories_keyboard(
-    playlists: list[Playlist], continue_label: str | None = None
+    playlists: list[Playlist],
+    continue_label: str | None = None,
+    continue_entries: list[ContinueEntry] | None = None,
 ) -> InlineKeyboardMarkup:
     rows = []
-    if continue_label:
+    if continue_entries:
+        for entry in continue_entries:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=entry.display[:48],
+                        callback_data=f"cw:{entry.token}",
+                    )
+                ]
+            )
+    elif continue_label:
         # h:0 = newest history entry — same replay path as /history
         rows.append(
             [InlineKeyboardButton(text=f"▶ Continue: {continue_label[:42]}", callback_data="h:0")]

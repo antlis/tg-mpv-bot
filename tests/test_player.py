@@ -54,6 +54,113 @@ def test_empty_runner_uses_mpv():
     assert cmd[0] == "mpv" or cmd[0].endswith("/mpv")
 
 
+def test_launch_command_playlist_start_only_selects_entry():
+    s = _settings(mpv_runner="")
+    cmd = build_launch_command(s, Path("/media/show.m3u"), playlist_start=2)
+    assert "--playlist-start=2" in cmd
+    # --start applies to every playlist entry in mpv, so it must never be here
+    assert not any(arg.startswith("--start") for arg in cmd)
+    assert "--playlist-start=0" not in build_launch_command(
+        s, Path("/media/show.m3u"), playlist_start=0
+    )
+
+
+def test_play_resumes_from_watch_state(tmp_path, monkeypatch):
+    from src import player, watch_state
+
+    playlist = tmp_path / "Show.m3u"
+    first_episode = tmp_path / "Show S01E01.mkv"
+    first_episode.write_bytes(b"x")
+    episode = tmp_path / "Show S01E02.mkv"
+    episode.write_bytes(b"x")
+    playlist.write_text(f"{first_episode}\n{episode}\n")
+    s = _settings(
+        mpv_runner="",
+        state_file=tmp_path / "state" / "state.json",
+        mpv_socket="/tmp/test-mpv.sock",
+    )
+    watch_state.record_progress(
+        watch_state.db_path(s.state_file),
+        episode,
+        300.0,
+        1000.0,
+        playlist,
+    )
+    calls = {}
+
+    class Proc:
+        pass
+
+    def fake_launch(settings, cmd, env):
+        calls["cmd"] = cmd
+        return Proc()
+
+    monkeypatch.setattr(player, "_kill_and_launch", fake_launch)
+    monkeypatch.setattr(
+        player,
+        "_spawn_seek_retry",
+        lambda proc, sock, start: calls.setdefault("seek", (sock, start)),
+    )
+
+    player.play(s, playlist)
+    assert "--playlist-start=1" in calls["cmd"]
+    assert not any(arg.startswith("--start") for arg in calls["cmd"])
+    assert calls["seek"] == ("/tmp/test-mpv.sock", 300.0)
+
+
+def test_play_without_watch_state_starts_at_index_zero(tmp_path, monkeypatch):
+    from src import player
+
+    playlist = tmp_path / "Show.m3u"
+    playlist.write_text("/x.mkv\n")
+    s = _settings(
+        mpv_runner="",
+        state_file=tmp_path / "state" / "state.json",
+        mpv_socket="/tmp/test-mpv.sock",
+    )
+    calls = {}
+
+    class Proc:
+        pass
+
+    monkeypatch.setattr(
+        player,
+        "_kill_and_launch",
+        lambda settings, cmd, env: calls.setdefault("cmd", cmd) and Proc(),
+    )
+    monkeypatch.setattr(
+        player,
+        "_spawn_seek_retry",
+        lambda *args: calls.setdefault("seek", args),
+    )
+    player.play(s, playlist)
+    assert not any(arg.startswith("--playlist-start") for arg in calls["cmd"])
+    assert not any(arg.startswith("--start") for arg in calls["cmd"])
+    assert "seek" not in calls
+
+
+def test_play_file_resumes_from_watch_state(tmp_path, monkeypatch):
+    from src import player, watch_state
+
+    movie = tmp_path / "Movie.mkv"
+    movie.write_bytes(b"x")
+    s = _settings(
+        mpv_runner="",
+        state_file=tmp_path / "state" / "state.json",
+    )
+    watch_state.record_progress(
+        watch_state.db_path(s.state_file), movie, 180.0, 1000.0
+    )
+    calls = {}
+    monkeypatch.setattr(
+        player,
+        "_kill_and_launch",
+        lambda settings, cmd, env: calls.setdefault("cmd", cmd),
+    )
+    player.play_file(s, movie, "Movie")
+    assert "--start=180" in calls["cmd"]
+
+
 def test_fetch_command_shape(tmp_path):
     s = _settings(mpv_runner="")
     info = tmp_path / "info.json"
