@@ -3,7 +3,7 @@
 Notable changes to **tg-mpv-bot**. Format based on
 [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [1.19.0] — 2026-12-28
 ### Added
 - **Telegram Mini App** (optional `MINI_APP_URL`): `/mini` opens a mobile web UI served at `/mini/`
   by the existing aiohttp server. Browse/search the library, play playlists, see now playing and use
