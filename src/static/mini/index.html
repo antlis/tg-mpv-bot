@@ -19,6 +19,7 @@
 
     <section class="card player-card" aria-label="Now playing">
       <div class="now-head">
+        <img id="now-thumb" class="now-thumb" src="/mini/art/placeholder" alt="">
         <div class="now-copy">
           <div class="eyebrow">Now playing</div>
           <div id="now-title" class="now-title">Nothing playing</div>
@@ -47,6 +48,26 @@
         <button type="button" data-ctl="mute">🔇 Mute</button>
         <button type="button" data-ctl="stop" class="danger">⏹ Stop</button>
       </div>
+      <div id="tracks" class="tracks" hidden>
+        <label id="audio-track-label" hidden>Audio
+          <select id="audio-track" aria-label="Audio track"></select>
+        </label>
+        <label id="sub-track-label" hidden>Subtitles
+          <select id="sub-track" aria-label="Subtitle track"></select>
+        </label>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Play a link or history">
+      <h2 class="section-title">Play a link</h2>
+      <div class="url-row">
+        <input id="url-input" type="url" inputmode="url" placeholder="https://…"
+               autocomplete="off" aria-label="Video or audio URL">
+        <button type="button" id="url-play" class="accent">Play</button>
+      </div>
+      <h2 class="section-title">History</h2>
+      <div id="history-list" class="history-list"></div>
+      <div id="history-empty" class="empty" hidden>No history yet.</div>
     </section>
 
     <section class="card library-card" aria-label="Library">

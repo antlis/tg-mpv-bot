@@ -1,10 +1,10 @@
 """Telegram Mini App: authenticated JSON API + static web UI.
 
-The UI is served at ``/mini/`` from the existing aiohttp server in
-:mod:`src.remote`. API requests authenticate with Telegram's signed
-``initData`` payload (HMAC-SHA256 using ``BOT_TOKEN``), so they are safe to
-expose through an HTTPS reverse proxy without sharing ``REMOTE_PLAY_TOKEN``.
-``ALLOWED_USERS`` is enforced on the authenticated user id.
+The UI and API run on their own private listener (``MINI_APP_BIND``) so the
+Mini App can be reached over LAN/Tailscale without sharing the public remote
+API endpoint. API requests authenticate with Telegram's signed ``initData``
+payload (HMAC-SHA256 using ``BOT_TOKEN``); ``ALLOWED_USERS`` is enforced on
+the authenticated user id.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from aiohttp import web
 
-from src import metadata, player, playlists, remote_queue
+from src import metadata, player, playlists, remote_queue, state
 from src.config import Settings
 from src.mpv_ipc import MpvError, MpvNotRunning
 
@@ -32,6 +32,8 @@ STATIC_DIR = Path(__file__).resolve().parent / "static" / "mini"
 INIT_DATA_MAX_AGE = 24 * 60 * 60
 INIT_DATA_FUTURE_SKEW = 60
 SETTINGS_KEY = web.AppKey("settings", Settings)
+_ART_PLACEHOLDER = Path(__file__).resolve().parent.parent / "assets" / "radio-placeholder.png"
+_IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".avif")
 
 
 @dataclass(frozen=True)
@@ -157,11 +159,7 @@ async def auth_middleware(
     """Authenticate Mini App API calls with signed Telegram ``initData``."""
     if not request.path.startswith("/mini/api/"):
         return await handler(request)
-    from src import remote
-
-    settings = request.app[remote.SETTINGS_KEY]
-    if not is_mini_app_url(settings.mini_app_url):
-        return _error(404, "not found")
+    settings = request.app[SETTINGS_KEY]
     try:
         user = validate_init_data(_init_data_from_request(request), settings.bot_token)
     except ValueError:
@@ -180,9 +178,7 @@ async def auth_middleware(
 
 
 def _settings(request: web.Request) -> Settings:
-    from src import remote
-
-    return request.app[remote.SETTINGS_KEY]
+    return request.app[SETTINGS_KEY]
 
 
 async def _redirect_to_slash(_request: web.Request) -> web.Response:
@@ -208,6 +204,113 @@ async def _api_me(request: web.Request) -> web.Response:
 
 def _playlist_id(path: Path) -> str:
     return hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:16]
+
+
+def _history_id(target: str) -> str:
+    return hashlib.sha256(target.encode()).hexdigest()[:16]
+
+
+def _find_local_image(path: Path | None) -> Path | None:
+    if path is None:
+        return None
+    try:
+        candidates = [path.with_suffix(ext) for ext in _IMAGE_SUFFIXES]
+        for stem in ("cover", "poster", "folder", "thumb", "fanart"):
+            candidates.extend(path.parent / f"{stem}{ext}" for ext in _IMAGE_SUFFIXES)
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+    except OSError:
+        return None
+    return None
+
+
+def _playlist_image(playlist: playlists.Playlist) -> Path | None:
+    try:
+        entries = playlists.read_entries(playlist.path)
+    except OSError:
+        return None
+    for entry in entries:
+        local = metadata._local_path(entry)
+        if local is None:
+            continue
+        if not local.is_absolute():
+            local = playlist.path.parent / local
+        image = _find_local_image(local)
+        if image is not None:
+            return image
+    return _find_local_image(playlist.path)
+
+
+def _playlist_for_current(
+    pls: list[playlists.Playlist], media_path: str | None
+) -> playlists.Playlist | None:
+    if not media_path:
+        return None
+    found = metadata.playlist_for_media(pls, media_path)
+    if found is not None:
+        return found
+    try:
+        target = Path(media_path).resolve()
+    except OSError:
+        target = Path(media_path)
+    for playlist in pls:
+        try:
+            if playlist.path.resolve() == target:
+                return playlist
+        except OSError:
+            continue
+    return None
+
+
+def _current_media(
+    settings: Settings, status: dict[str, Any], pls: list[playlists.Playlist]
+) -> dict[str, Any]:
+    media_path = status.get("path") if isinstance(status.get("path"), str) else None
+    playlist = _playlist_for_current(pls, media_path)
+    if playlist is not None:
+        meta = None
+        if settings.tmdb_api_key:
+            metas, _ = metadata.cached_metadata(settings.state_file, [playlist])
+            meta = metas[0] if metas else None
+        poster = meta.poster_url if meta is not None else ""
+        if not poster:
+            local = _playlist_image(playlist)
+            if local is None and media_path:
+                local = _find_local_image(metadata._local_path(media_path))
+            poster = f"/mini/art/{_playlist_id(playlist.path)}" if local else ""
+        return {
+            "id": _playlist_id(playlist.path),
+            "title": meta.title if meta is not None else playlist.display,
+            "category": playlist.category,
+            "poster": poster or "/mini/art/placeholder",
+        }
+    entries = state.history(settings.state_file)
+    if entries and entries[0].is_url and (
+        not media_path or media_path.startswith(("http://", "https://"))
+    ):
+        entry = entries[0]
+        return {
+            "id": "",
+            "title": entry.name or status.get("title") or "",
+            "category": "url",
+            "poster": entry.thumb or "/mini/art/placeholder",
+        }
+    if media_path and not media_path.startswith(("http://", "https://")):
+        local = _find_local_image(metadata._local_path(media_path))
+        if local is not None:
+            return {
+                "id": "",
+                "title": status.get("title") or "",
+                "category": "local",
+                "poster": "/mini/art/current",
+            }
+    return {
+        "id": "",
+        "title": status.get("title") or "",
+        "category": "",
+        "poster": "/mini/art/placeholder",
+    }
 
 
 def _meta_fields(meta: metadata.MediaMeta | None, display: str) -> dict[str, Any]:
@@ -354,45 +457,120 @@ async def _api_metadata(request: web.Request) -> web.Response:
 async def _api_status(request: web.Request) -> web.Response:
     from src import remote
 
+    settings = _settings(request)
     try:
-        status = await remote.current_status(_settings(request))
+        status = await remote.current_status(settings)
     except MpvNotRunning:
         return _error(503, "mpv is not running")
     except Exception:
         logger.exception("Mini App status failed")
         return _error(500, "status failed")
-    return web.json_response({"ok": True, **status})
+    try:
+        pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
+        media = await asyncio.to_thread(_current_media, settings, status, pls)
+    except Exception:
+        logger.exception("Mini App current media lookup failed")
+        media = {"id": "", "title": status.get("title") or "", "category": "", "poster": "/mini/art/placeholder"}
+    tracks = {"audio": [], "sub": []}
+    try:
+        raw_tracks = await asyncio.to_thread(remote._client(settings).read_tracks)
+        if isinstance(raw_tracks, dict):
+            tracks = {
+                "audio": raw_tracks.get("audio") if isinstance(raw_tracks.get("audio"), list) else [],
+                "sub": raw_tracks.get("sub") if isinstance(raw_tracks.get("sub"), list) else [],
+            }
+    except (MpvNotRunning, MpvError, AttributeError):
+        pass
+    except Exception:
+        logger.debug("Mini App track lookup failed", exc_info=True)
+    payload = {k: v for k, v in status.items() if k != "path"}
+    payload.update({"media": media, "tracks": tracks, "epoch": player.playback_epoch()})
+    return web.json_response({"ok": True, **payload})
 
 
 async def _api_play(request: web.Request) -> web.Response:
+    from src import remote
+
     try:
         body = await request.json()
     except ValueError:
         return _error(400, "expected a JSON object")
     if not isinstance(body, dict):
         return _error(400, "expected a JSON object")
-    playlist_id = body.get("id")
-    if not isinstance(playlist_id, str) or not playlist_id:
-        return _error(400, "id must be a non-empty string")
-
     settings = _settings(request)
-    try:
-        pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
-    except Exception:
-        logger.exception("Mini App library scan failed")
-        return _error(500, "library scan failed")
-    playlist = next((pl for pl in pls if _playlist_id(pl.path) == playlist_id), None)
-    if playlist is None:
-        return _error(400, "unknown playlist id")
-    logger.info("Mini App play from %s: %s", request.remote, playlist.name)
+    keys = [key for key in ("id", "url", "history_id") if body.get(key) is not None]
+    if len(keys) != 1:
+        return _error(400, "provide exactly one of id, url or history_id")
+
+    kind = "playlist"
+    start_at: float | None = None
+    target: Path | str
+    title = ""
+    if keys[0] == "id":
+        playlist_id = body.get("id")
+        if not isinstance(playlist_id, str) or not playlist_id:
+            return _error(400, "id must be a non-empty string")
+        try:
+            pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
+        except Exception:
+            logger.exception("Mini App library scan failed")
+            return _error(500, "library scan failed")
+        playlist = next((pl for pl in pls if _playlist_id(pl.path) == playlist_id), None)
+        if playlist is None:
+            return _error(400, "unknown playlist id")
+        target = playlist.path
+        title = playlist.display
+    elif keys[0] == "url":
+        try:
+            url, start_at = remote.parse_play_request(
+                {"url": body.get("url"), "start": body.get("start")}
+            )
+        except ValueError as exc:
+            return _error(400, str(exc))
+        target = url
+        kind = "url"
+    else:
+        history_id = body.get("history_id")
+        if not isinstance(history_id, str) or not history_id:
+            return _error(400, "history_id must be a non-empty string")
+        try:
+            entries = await asyncio.to_thread(state.history, settings.state_file)
+        except Exception:
+            logger.exception("Mini App history read failed")
+            return _error(500, "history unavailable")
+        entry = next((e for e in entries if _history_id(e.target) == history_id), None)
+        if entry is None:
+            return _error(400, "unknown history id")
+        title = entry.name
+        if entry.is_url:
+            target = entry.target
+            kind = "url"
+            if body.get("resume", True) and entry.pos > 0:
+                start_at = float(entry.pos)
+        else:
+            target = Path(entry.target)
+            kind = "playlist" if target.suffix.lower() == ".m3u" else "file"
+
+    logger.info("Mini App play from %s: %s", request.remote, title or target)
     remote_queue.cancel()
     async with remote_queue.play_lock:
         try:
-            await asyncio.to_thread(player.play, settings, playlist.path)
+            if kind == "playlist":
+                await asyncio.to_thread(player.play, settings, Path(target))
+            elif kind == "file":
+                await asyncio.to_thread(player.play_file, settings, Path(target), title)
+            else:
+                title = await asyncio.to_thread(
+                    player.play_url, settings, str(target), None, start_at
+                )
+        except player.UrlPlaybackError as exc:
+            return _error(422, str(exc))
         except Exception:
             logger.exception("Mini App play failed")
             return _error(500, "playback failed")
-    return web.json_response({"ok": True, "title": playlist.display})
+    return web.json_response(
+        {"ok": True, "title": title, "epoch": player.playback_epoch()}
+    )
 
 
 async def _api_ctl(request: web.Request) -> web.Response:
@@ -419,6 +597,71 @@ async def _api_ctl(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "action": action})
 
 
+async def _api_history(request: web.Request) -> web.Response:
+    settings = _settings(request)
+    try:
+        entries = await asyncio.to_thread(state.history, settings.state_file)
+    except Exception:
+        logger.exception("Mini App history read failed")
+        return _error(500, "history unavailable")
+    items = []
+    for entry in entries[:100]:
+        if entry.is_url:
+            kind = "url"
+        else:
+            kind = "playlist" if entry.target.lower().endswith(".m3u") else "file"
+        item = {
+            "id": _history_id(entry.target),
+            "name": entry.name,
+            "kind": kind,
+            "at": entry.at,
+            "pos": entry.pos,
+            "thumb": entry.thumb if entry.is_url else "",
+        }
+        if entry.is_url:
+            item["url"] = entry.target
+        items.append(item)
+    return web.json_response({"ok": True, "history": items})
+
+
+async def _api_art(request: web.Request) -> web.StreamResponse:
+    settings = _settings(request)
+    token = request.match_info.get("token", "")
+    if token == "placeholder":
+        image = _ART_PLACEHOLDER
+    elif token == "current":
+        entries = await asyncio.to_thread(state.history, settings.state_file)
+        image = None
+        if entries and not entries[0].is_url:
+            target = Path(entries[0].target)
+            if target.suffix.lower() == ".m3u":
+                try:
+                    entries_in_playlist = playlists.read_entries(target)
+                except OSError:
+                    entries_in_playlist = []
+                image = None
+                for entry in entries_in_playlist:
+                    local = metadata._local_path(entry)
+                    if local is not None:
+                        if not local.is_absolute():
+                            local = target.parent / local
+                        image = _find_local_image(local)
+                        if image is not None:
+                            break
+            else:
+                image = _find_local_image(target)
+    else:
+        try:
+            pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
+        except Exception:
+            pls = []
+        playlist = next((pl for pl in pls if _playlist_id(pl.path) == token), None)
+        image = _playlist_image(playlist) if playlist is not None else None
+    if image is None or not image.is_file():
+        return _error(404, "artwork not found")
+    return web.FileResponse(image)
+
+
 def add_routes(app: web.Application) -> None:
     """Register the Mini App static UI and API on the existing web app."""
     app[STATE_KEY] = _MiniAppState()
@@ -430,10 +673,35 @@ def add_routes(app: web.Application) -> None:
     app.router.add_get("/mini/api/library", _api_library)
     app.router.add_get("/mini/api/metadata", _api_metadata)
     app.router.add_get("/mini/api/status", _api_status)
+    app.router.add_get("/mini/api/history", _api_history)
     app.router.add_post("/mini/api/play", _api_play)
     app.router.add_post("/mini/api/ctl", _api_ctl)
+    app.router.add_get("/mini/art/{token}", _api_art)
 
 
-def is_miniapp_path(path: str) -> bool:
-    """True for every path owned by the Mini App (bearer auth is handled separately)."""
-    return path == "/mini" or path.startswith("/mini/")
+def enabled(settings: Settings) -> bool:
+    """Whether the private Mini App listener should run."""
+    return is_mini_app_url(settings.mini_app_url)
+
+
+def make_app(settings: Settings) -> web.Application:
+    app = web.Application(middlewares=[auth_middleware])
+    app[SETTINGS_KEY] = settings
+    if enabled(settings):
+        add_routes(app)
+    return app
+
+
+async def start(settings: Settings) -> web.AppRunner | None:
+    """Start the private Mini App listener when configured; runner or None."""
+    if not enabled(settings):
+        return None
+    runner = web.AppRunner(make_app(settings))
+    await runner.setup()
+    host, _, port = settings.mini_app_bind.rpartition(":")
+    await web.TCPSite(runner, host or "127.0.0.1", int(port)).start()
+    logger.info(
+        "Mini App server on %s (Telegram initData + ALLOWED_USERS)",
+        settings.mini_app_bind,
+    )
+    return runner

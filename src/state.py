@@ -26,6 +26,7 @@ class HistoryEntry:
     name: str    # display name: playlist stem, or media title for URLs
     at: int      # unix timestamp of the last launch
     pos: int = 0  # last checkpointed position (seconds) — used to resume URLs
+    thumb: str = ""  # URL artwork, when the extractor provided one
 
     @property
     def is_url(self) -> bool:
@@ -57,7 +58,10 @@ def _load(state_file: Path) -> list[dict]:
 
 
 def record_last_played(
-    state_file: Path, target: str | Path, name: str | None = None
+    state_file: Path,
+    target: str | Path,
+    name: str | None = None,
+    thumb: str | None = None,
 ) -> None:
     """Prepend ``target`` to the watch history (deduped, best-effort)."""
     target = str(target)
@@ -69,6 +73,10 @@ def record_last_played(
     old = next((e for e in _load(state_file) if e["target"] == target), None)
     if old and old.get("pos"):
         entry["pos"] = old["pos"]  # replaying keeps the saved resume point
+    if thumb is None and old:
+        thumb = old.get("thumb")
+    if thumb:
+        entry["thumb"] = str(thumb)
     entries = [e for e in _load(state_file) if e["target"] != target]
     entries.insert(0, entry)
     doc = _read_doc(state_file)
@@ -76,6 +84,20 @@ def record_last_played(
     doc.pop("at", None)
     doc["history"] = entries[:HISTORY_LIMIT]
     _write_doc(state_file, doc)
+
+
+def update_history_thumb(state_file: Path, target: str, thumb: str) -> None:
+    """Attach extractor artwork to an existing history entry without reordering it."""
+    if not thumb:
+        return
+    doc = _read_doc(state_file)
+    entries = doc.get("history") or []
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("target") == target:
+            if entry.get("thumb") != thumb:
+                entry["thumb"] = thumb
+                _write_doc(state_file, doc)
+            return
 
 
 def update_position(state_file: Path, seconds: float) -> None:
@@ -154,6 +176,7 @@ def history(state_file: Path) -> list[HistoryEntry]:
                 name=str(e.get("name") or Path(target).stem),
                 at=int(e.get("at") or 0),
                 pos=int(e.get("pos") or 0),
+                thumb=str(e.get("thumb") or ""),
             )
         )
     return out

@@ -208,6 +208,51 @@ class MpvClient:
         items = self.get_property("playlist")
         return items if isinstance(items, list) else []
 
+    def read_tracks(self) -> dict[str, list[dict[str, Any]]]:
+        """Selectable audio/subtitle tracks from mpv's ``track-list``."""
+        raw = self._safe_get("track-list")
+        tracks: dict[str, list[dict[str, Any]]] = {"audio": [], "sub": []}
+        if not isinstance(raw, list):
+            return tracks
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            kind = item.get("type")
+            if kind not in tracks:
+                continue
+            track_id = item.get("id")
+            if isinstance(track_id, bool) or not isinstance(track_id, int) or track_id <= 0:
+                continue
+            label = item.get("title") or item.get("lang") or f"Track {track_id}"
+            tracks[kind].append(
+                {
+                    "id": track_id,
+                    "label": str(label),
+                    "selected": bool(item.get("selected")),
+                }
+            )
+        return tracks
+
+    def set_track(self, kind: str, track_id: int | str | None) -> None:
+        """Select an audio/subtitle track id, or ``"no"`` to disable it."""
+        prop = {"audio": "aid", "sub": "sid"}.get(kind)
+        if prop is None:
+            raise ValueError("kind must be audio or sub")
+        if track_id in (None, "no", 0, "0"):
+            value: int | str = "no"
+        else:
+            if isinstance(track_id, bool):
+                raise ValueError("track id must be a positive integer")
+            try:
+                value = int(track_id)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("track id must be a positive integer") from exc
+            if value <= 0:
+                raise ValueError("track id must be a positive integer")
+        self.set_property(prop, value)
+        label = "Audio" if kind == "audio" else "Subtitle"
+        self.show_text(f"{label}: {'off' if value == 'no' else f'#{value}'}")
+
     def set_playlist_pos(self, index0: int) -> None:
         """Jump to a 0-based position in the current playlist."""
         self.set_property("playlist-pos", index0)

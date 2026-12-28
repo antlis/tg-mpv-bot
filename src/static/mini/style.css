@@ -71,7 +71,16 @@ button.danger { color: var(--danger); }
 }
 
 .now-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.now-copy { min-width: 0; }
+.now-thumb {
+  width: 64px;
+  height: 64px;
+  flex: 0 0 auto;
+  border-radius: 10px;
+  object-fit: cover;
+  background: color-mix(in srgb, var(--bg) 70%, var(--surface));
+  border: 1px solid var(--border);
+}
+.now-copy { min-width: 0; flex: 1; }
 .now-title {
   font-size: 18px;
   font-weight: 700;
@@ -110,6 +119,49 @@ button.danger { color: var(--danger); }
 .controls.primary { grid-template-columns: 0.75fr 1fr 1.25fr 1fr 0.75fr; }
 .controls.secondary { grid-template-columns: repeat(4, 1fr); }
 .controls button { padding: 10px 6px; }
+.tracks { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.tracks label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); min-width: 120px; flex: 1; }
+.tracks select {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 7px 9px;
+  color: var(--text);
+}
+.section-title { margin: 0 0 8px; font-size: 16px; }
+.section-title + .url-row + .section-title { margin-top: 16px; }
+.url-row { display: flex; gap: 8px; }
+.url-row input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 10px 12px;
+  outline: none;
+}
+.url-row input:focus { border-color: var(--accent); }
+.history-list { display: flex; flex-direction: column; gap: 7px; }
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+}
+.history-thumb {
+  width: 42px;
+  height: 42px;
+  border-radius: 7px;
+  object-fit: cover;
+  flex: 0 0 auto;
+  background: color-mix(in srgb, var(--bg) 70%, var(--surface));
+}
+.history-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.history-name { font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
+.history-meta { color: var(--muted); font-size: 11px; margin-top: 2px; }
 
 .library-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .library-head h2 { margin: 0; font-size: 17px; }

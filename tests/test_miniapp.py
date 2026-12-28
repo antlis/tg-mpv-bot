@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from src import commands, metadata, miniapp, player, playlists, remote
+from src import commands, metadata, miniapp, player, playlists, remote, state
 from src.config import Settings
 from src.mpv_ipc import MpvError, MpvNotRunning
 
@@ -177,7 +177,7 @@ def app_settings(tmp_path: Path) -> Settings:
 
 @pytest.fixture
 async def client(app_settings: Settings):
-    async with TestClient(TestServer(remote.make_app(app_settings))) as c:
+    async with TestClient(TestServer(miniapp.make_app(app_settings))) as c:
         yield c
 
 
@@ -229,7 +229,7 @@ async def test_api_without_allowlist_accepts_any_valid_user(tmp_path):
         mini_app_url="https://bot.example/mini/",
         playlist_dirs=[],
     )
-    async with TestClient(TestServer(remote.make_app(settings))) as client:
+    async with TestClient(TestServer(miniapp.make_app(settings))) as client:
         resp = await client.get("/mini/api/me", headers=auth_headers(user_id=99))
         assert resp.status == 200
 
@@ -288,7 +288,7 @@ async def test_library_includes_cached_metadata_and_genres(tmp_path):
             "meta": metadata._meta_to_dict(meta),
         },
     )
-    async with TestClient(TestServer(remote.make_app(settings))) as client:
+    async with TestClient(TestServer(miniapp.make_app(settings))) as client:
         body = await (await client.get("/mini/api/library", headers=auth_headers())).json()
         playlist = body["playlists"][0]
         assert playlist["title"] == "Heat"
@@ -329,7 +329,7 @@ async def test_library_starts_background_metadata_warmup(tmp_path, monkeypatch):
         await gate.wait()
 
     monkeypatch.setattr(metadata, "resolve", fake_resolve)
-    async with TestClient(TestServer(remote.make_app(settings))) as client:
+    async with TestClient(TestServer(miniapp.make_app(settings))) as client:
         body = await (await client.get("/mini/api/library", headers=auth_headers())).json()
         assert body["metadata_warming"] is True
         for _ in range(100):
@@ -363,6 +363,134 @@ async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv):
     down = await client.get("/mini/api/status", headers=auth_headers())
     assert down.status == 503
     assert (await down.json())["error"] == "mpv is not running"
+
+
+async def test_status_enriches_current_media_with_local_art(tmp_path, fake_mpv, monkeypatch):
+    playlists_dir = tmp_path / "movie" / "playlists"
+    playlists_dir.mkdir(parents=True)
+    media = tmp_path / "movie" / "Heat.mkv"
+    media.write_bytes(b"x")
+    image = tmp_path / "movie" / "Heat.jpg"
+    image.write_bytes(b"jpeg-bytes")
+    playlist_path = playlists_dir / "Heat.m3u"
+    playlist_path.write_text(f"{media}\n")
+    settings = Settings(
+        bot_token=TOKEN,
+        allowed_users=[42],
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[playlists_dir],
+        state_file=tmp_path / "state.json",
+    )
+    monkeypatch.setattr(FakeMpvClient, "status", {"playing": True, "title": "Heat", "path": str(media)})
+    async with TestClient(TestServer(miniapp.make_app(settings))) as client:
+        body = await (await client.get("/mini/api/status", headers=auth_headers())).json()
+        media_info = body["media"]
+        assert media_info["title"] == "Heat"
+        assert media_info["category"] == "movie"
+        assert media_info["poster"].startswith("/mini/art/")
+        assert body["tracks"] == {"audio": [], "sub": []}
+        assert "path" not in body
+        art = await client.get(media_info["poster"])
+        assert art.status == 200
+        assert await art.read() == b"jpeg-bytes"
+        placeholder = await client.get("/mini/art/placeholder")
+        assert placeholder.status == 200
+
+
+async def test_status_uses_url_thumbnail_from_history(client, fake_mpv, monkeypatch):
+    settings = client.server.app[miniapp.SETTINGS_KEY]
+    url = "https://example.com/video"
+    state.record_last_played(settings.state_file, url, name="Clip", thumb="https://img.example/thumb.jpg")
+    monkeypatch.setattr(FakeMpvClient, "status", {"playing": True, "title": "Clip", "path": url})
+    body = await (await client.get("/mini/api/status", headers=auth_headers())).json()
+    assert body["media"]["poster"] == "https://img.example/thumb.jpg"
+    assert body["media"]["category"] == "url"
+
+
+async def test_status_exposes_tracks_and_track_controls(client, fake_mpv, monkeypatch):
+    tracks = {
+        "audio": [{"id": 1, "label": "English", "selected": True}, {"id": 2, "label": "Spanish", "selected": False}],
+        "sub": [{"id": 3, "label": "English", "selected": False}],
+    }
+    monkeypatch.setattr(FakeMpvClient, "read_tracks", lambda self: tracks, raising=False)
+    body = await (await client.get("/mini/api/status", headers=auth_headers())).json()
+    assert body["tracks"] == tracks
+
+    resp = await client.post(
+        "/mini/api/ctl", json={"action": "audio_track", "id": 2}, headers=auth_headers()
+    )
+    assert resp.status == 200
+    assert fake_mpv.calls[-1] == ("set_track", ("audio", 2))
+
+    resp = await client.post(
+        "/mini/api/ctl", json={"action": "sub_track", "id": "no"}, headers=auth_headers()
+    )
+    assert resp.status == 200
+    assert fake_mpv.calls[-1] == ("set_track", ("sub", "no"))
+
+
+async def test_history_lists_safe_entries_and_replays(client, tmp_path, monkeypatch):
+    settings = client.server.app[miniapp.SETTINGS_KEY]
+    media = tmp_path / "movie" / "Heat.mkv"
+    media.parent.mkdir(parents=True, exist_ok=True)
+    media.write_bytes(b"x")
+    state.record_last_played(settings.state_file, media, name="Heat")
+    url = "https://example.com/video"
+    state.record_last_played(settings.state_file, url, name="Clip", thumb="https://img.example/t.jpg")
+    state.update_position(settings.state_file, 42)
+
+    body = await (await client.get("/mini/api/history", headers=auth_headers())).json()
+    assert [item["name"] for item in body["history"]] == ["Clip", "Heat"]
+    url_item, local_item = body["history"]
+    assert url_item["kind"] == "url"
+    assert url_item["url"] == url
+    assert url_item["pos"] == 42
+    assert url_item["thumb"] == "https://img.example/t.jpg"
+    assert local_item["kind"] == "file"
+    assert "target" not in local_item
+    assert "path" not in local_item
+
+    url_calls = []
+    monkeypatch.setattr(player, "play_url", lambda settings, u, progress, start: url_calls.append((u, start)) or "Clip")
+    resp = await client.post("/mini/api/play", json={"history_id": url_item["id"]}, headers=auth_headers())
+    assert resp.status == 200
+    assert url_calls == [(url, 42)]
+
+    file_calls = []
+    monkeypatch.setattr(player, "play_file", lambda settings, path, title: file_calls.append((path, title)))
+    resp = await client.post("/mini/api/play", json={"history_id": local_item["id"]}, headers=auth_headers())
+    assert resp.status == 200
+    assert file_calls == [(media, "Heat")]
+
+
+async def test_play_url_validates_and_launches(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(player, "play_url", lambda settings, url, progress, start: calls.append((url, start)) or "Title")
+    resp = await client.post(
+        "/mini/api/play", json={"url": "https://example.com/v", "start": 5}, headers=auth_headers()
+    )
+    assert resp.status == 200
+    assert (await resp.json())["title"] == "Title"
+    assert calls == [("https://example.com/v", 5.0)]
+
+    bad = await client.post(
+        "/mini/api/play", json={"url": "file:///etc/passwd"}, headers=auth_headers()
+    )
+    assert bad.status == 400
+    assert calls == [("https://example.com/v", 5.0)]
+
+
+async def test_mini_app_private_listener_start_and_cleanup():
+    settings = Settings(
+        bot_token=TOKEN,
+        mini_app_url="https://bot.example/mini/",
+        mini_app_bind="127.0.0.1:0",
+        playlist_dirs=[],
+    )
+    runner = await miniapp.start(settings)
+    assert runner is not None
+    await runner.cleanup()
+    assert await miniapp.start(Settings(bot_token=TOKEN, playlist_dirs=[])) is None
 
 
 async def test_play_validates_id_and_launches(client, monkeypatch):
@@ -400,7 +528,7 @@ async def test_play_resolves_playlist_id_after_library_reorder(tmp_path, monkeyp
     monkeypatch.setattr(player, "play", lambda settings, path: calls.append(path))
     original_discover = playlists.discover
 
-    async with TestClient(TestServer(remote.make_app(settings))) as client:
+    async with TestClient(TestServer(miniapp.make_app(settings))) as client:
         body = await (await client.get("/mini/api/library", headers=auth_headers())).json()
         first = body["playlists"][0]
         monkeypatch.setattr(
@@ -456,7 +584,7 @@ async def test_ctl_maps_mpv_errors(client, fake_mpv):
 
 async def test_mini_app_routes_disabled_with_only_remote_token():
     settings = Settings(bot_token=TOKEN, remote_play_token="remote-secret", playlist_dirs=[])
-    async with TestClient(TestServer(remote.make_app(settings))) as client:
+    async with TestClient(TestServer(miniapp.make_app(settings))) as client:
         assert (await client.get("/mini/")).status == 404
         assert (await client.get("/mini/static/app.js")).status == 404
         assert (await client.get("/mini/api/me", headers=auth_headers())).status == 404
@@ -473,12 +601,13 @@ async def test_remote_routes_remain_bearer_gated_with_mini_app(app_settings):
         assert (await client.post("/ctl", json={"action": "toggle"})).status == 401
 
 
-def test_enabled_when_either_remote_token_or_mini_app_url_is_set():
+def test_enabled_when_remote_token_or_mini_app_url_is_set():
     assert remote.enabled(Settings(bot_token="x")) is False
     assert remote.enabled(Settings(bot_token="x", remote_play_token="t")) is True
-    assert remote.enabled(Settings(bot_token="x", mini_app_url="https://x/mini/")) is True
-    assert remote.enabled(Settings(bot_token="x", mini_app_url="http://x/mini/")) is False
-    assert remote.enabled(Settings(bot_token="x", mini_app_url="https://x/other")) is False
+    assert miniapp.enabled(Settings(bot_token="x")) is False
+    assert miniapp.enabled(Settings(bot_token="x", mini_app_url="https://x/mini/")) is True
+    assert miniapp.enabled(Settings(bot_token="x", mini_app_url="http://x/mini/")) is False
+    assert miniapp.enabled(Settings(bot_token="x", mini_app_url="https://x/other")) is False
 
 
 # ── bot command ──────────────────────────────────────────────────────

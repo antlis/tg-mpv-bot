@@ -7,6 +7,11 @@ Notable changes to **tg-mpv-bot**. Format based on
 ### Added
 - **Mini App library controls**: list/grid view toggle with persisted selection, TMDB thumbnails,
   pagination, sorting and genre filtering when `TMDB_API_KEY` is configured.
+- **Mini App playback and history**: accurate now-playing/status, current-media artwork with
+  local/TMDB/placeholder fallback, audio/subtitle track selection, history replay/resume, URL paste
+  playback and URL thumbnails.
+- **Private Mini App listener**: `MINI_APP_BIND` (default `127.0.0.1:8086`) serves the Mini App
+  separately from the remote play API; authentication remains Telegram `initData` + `ALLOWED_USERS`.
 
 ## [1.19.0] — 2026-12-28
 ### Added

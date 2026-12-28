@@ -82,6 +82,7 @@ def test_get_settings_reads_env(monkeypatch):
     assert s.opensubtitles_password == "os-pass"
     assert s.subtitles_enabled is True
     assert s.mini_app_url == "https://bot.example/mini/"
+    assert s.mini_app_bind == "127.0.0.1:8086"
     get_settings.cache_clear()
 
 

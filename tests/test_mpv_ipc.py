@@ -349,3 +349,47 @@ def test_sub_delay_set_adjust_and_clamp(fake_mpv):
     assert client.set_sub_delay(1000) == 60.0
     assert client.set_sub_delay(-1000) == -60.0
     assert client.set_sub_delay(0) == 0.0
+
+
+# ── track list / selection ───────────────────────────────────────
+
+
+def test_read_tracks_normalizes_audio_and_subtitle_tracks(fake_mpv):
+    fake_mpv.props["track-list"] = [
+        {"id": 1, "type": "audio", "title": "English", "selected": True},
+        {"id": 2, "type": "audio", "lang": "es", "selected": False},
+        {"id": 3, "type": "sub", "lang": "en", "selected": False},
+        {"id": 0, "type": "video", "selected": True},
+        {"id": True, "type": "audio"},
+    ]
+    tracks = MpvClient(fake_mpv.path).read_tracks()
+    assert tracks == {
+        "audio": [
+            {"id": 1, "label": "English", "selected": True},
+            {"id": 2, "label": "es", "selected": False},
+        ],
+        "sub": [{"id": 3, "label": "en", "selected": False}],
+    }
+
+
+def test_read_tracks_returns_empty_when_property_missing(fake_mpv):
+    assert MpvClient(fake_mpv.path).read_tracks() == {"audio": [], "sub": []}
+
+
+def test_set_track_selects_or_disables(fake_mpv):
+    client = MpvClient(fake_mpv.path)
+    client.set_track("audio", 2)
+    assert fake_mpv.props["aid"] == 2
+    client.set_track("sub", "no")
+    assert fake_mpv.props["sid"] == "no"
+    client.set_track("sub", "0")
+    assert fake_mpv.props["sid"] == "no"
+
+
+def test_set_track_rejects_bad_input(fake_mpv):
+    client = MpvClient(fake_mpv.path)
+    with pytest.raises(ValueError):
+        client.set_track("video", 1)
+    for bad in (True, -1, "abc"):
+        with pytest.raises(ValueError):
+            client.set_track("audio", bad)
