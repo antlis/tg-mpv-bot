@@ -404,7 +404,7 @@ async def test_cmd_mini_sends_web_app_button(monkeypatch):
     assert button.web_app.url == "https://bot.example/mini/"
 
 
-async def test_menu_button_sync_sets_and_resets_stale_web_app():
+async def test_menu_button_sync_sets_and_resets_stale_web_app(tmp_path):
     from aiogram.types import MenuButtonDefault, MenuButtonWebApp, WebAppInfo
 
     import bot
@@ -420,20 +420,33 @@ async def test_menu_button_sync_sets_and_resets_stale_web_app():
         async def set_chat_menu_button(self, menu_button=None):
             self.calls.append(menu_button)
 
+    state_file = tmp_path / "state.json"
     set_bot = FakeBot()
-    await bot._sync_menu_button(set_bot, "https://bot.example/mini/")
+    await bot._sync_menu_button(set_bot, "https://bot.example/mini/", state_file)
     assert len(set_bot.calls) == 1
     assert set_bot.calls[0].web_app.url == "https://bot.example/mini/"
 
-    stale = MenuButtonWebApp(text="Library", web_app=WebAppInfo(url="https://old/mini/"))
+    shop = MenuButtonWebApp(text="Shop", web_app=WebAppInfo(url="https://bot.example/shop/"))
+    shop_bot = FakeBot(current=shop)
+    await bot._sync_menu_button(shop_bot, "", state_file)
+    assert shop_bot.calls == []
+
+    stale = MenuButtonWebApp(text="Library", web_app=WebAppInfo(url="https://bot.example/mini/"))
     reset_bot = FakeBot(current=stale)
-    await bot._sync_menu_button(reset_bot, "")
+    await bot._sync_menu_button(reset_bot, "", state_file)
     assert len(reset_bot.calls) == 1
     assert isinstance(reset_bot.calls[0], MenuButtonDefault)
 
     default_bot = FakeBot(current=MenuButtonDefault())
-    await bot._sync_menu_button(default_bot, "http://invalid/mini/")
+    await bot._sync_menu_button(default_bot, "http://invalid/mini/", state_file)
     assert default_bot.calls == []
+
+    other_library = MenuButtonWebApp(
+        text="Library", web_app=WebAppInfo(url="https://bot.example/shop/")
+    )
+    other_bot = FakeBot(current=other_library)
+    await bot._sync_menu_button(other_bot, "", state_file)
+    assert other_bot.calls == []
 
 
 async def test_cmd_mini_explains_missing_or_non_https_url(monkeypatch):

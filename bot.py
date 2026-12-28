@@ -27,13 +27,15 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from src import lock, miniapp, remote
+from src import lock, miniapp, remote, state
 from src.commands import router
 from src.config import get_settings
 from src.iptv import iptv_router
 from src.session import ResilientSession
 
 logger = logging.getLogger("tg-mpv-bot")
+
+MENU_BUTTON_TEXT = "Library"
 
 
 def _build_menu() -> list[BotCommand]:
@@ -85,19 +87,20 @@ def _build_menu() -> list[BotCommand]:
     ]
 
 
-async def _sync_menu_button(bot: Bot, mini_app_url: str) -> None:
+async def _sync_menu_button(bot: Bot, mini_app_url: str, state_file: Path) -> None:
     """Set the Mini App chat menu button, clearing a stale one when disabled."""
     if miniapp.is_mini_app_url(mini_app_url):
         try:
             await asyncio.wait_for(
                 bot.set_chat_menu_button(
                     menu_button=MenuButtonWebApp(
-                        text="Library",
+                        text=MENU_BUTTON_TEXT,
                         web_app=WebAppInfo(url=mini_app_url),
                     )
                 ),
                 timeout=15,
             )
+            state.set_mini_app_menu_button(state_file, mini_app_url, MENU_BUTTON_TEXT)
         except Exception as exc:
             logger.warning("set_chat_menu_button failed (skipping): %s", exc)
         return
@@ -107,10 +110,17 @@ async def _sync_menu_button(bot: Bot, mini_app_url: str) -> None:
         current = await asyncio.wait_for(bot.get_chat_menu_button(), timeout=15)
         if not isinstance(current, MenuButtonWebApp):
             return
+        saved = state.mini_app_menu_button(state_file)
+        if saved is not None:
+            if current.text != saved["text"] or current.web_app.url != saved["url"]:
+                return
+        elif current.text != MENU_BUTTON_TEXT or not miniapp.is_mini_app_url(current.web_app.url):
+            return
         await asyncio.wait_for(
             bot.set_chat_menu_button(menu_button=MenuButtonDefault()),
             timeout=15,
         )
+        state.clear_mini_app_menu_button(state_file)
     except Exception as exc:
         logger.warning("reset_chat_menu_button failed (skipping): %s", exc)
 
@@ -215,7 +225,7 @@ async def main() -> None:
     except Exception as exc:
         logger.warning("set_my_commands failed (skipping): %s", exc)
 
-    await _sync_menu_button(bot, settings.mini_app_url)
+    await _sync_menu_button(bot, settings.mini_app_url, settings.state_file)
 
     if settings.scan_interval_min > 0:
         asyncio.create_task(_scan_loop(settings))

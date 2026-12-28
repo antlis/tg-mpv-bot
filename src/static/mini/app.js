@@ -164,8 +164,10 @@
       });
       if (announce) toast(actionLabel(action));
       window.setTimeout(refreshStatus, 180);
+      return true;
     } catch (err) {
       toast(err.message || "Control failed", true);
+      return false;
     }
   }
 
@@ -295,8 +297,12 @@
       const duration = statusData ? Number(statusData.duration || 0) : 0;
       if (!(duration > 0)) return;
       const position = (Number(seekEl.value) / 1000) * duration;
-      await ctl("seek", { position: Math.round(position * 10) / 10 }, false);
-      toast(`Seek to ${formatTime(position)}`);
+      const ok = await ctl("seek", { position: Math.round(position * 10) / 10 }, false);
+      if (ok) {
+        toast(`Seek to ${formatTime(position)}`);
+      } else {
+        renderStatus();
+      }
     });
     ["pointerup", "pointercancel", "touchend", "mouseup"].forEach((eventName) => {
       seekEl.addEventListener(eventName, () => {
