@@ -23,6 +23,9 @@ class MpvError(Exception):
     """Raised when mpv replies with a non-success error to a command."""
 
 
+SUB_DELAY_LIMIT = 60.0  # seconds; subtitle sync beyond this is never needed
+
+
 class MpvClient:
     """Thin synchronous client around a single mpv IPC socket.
 
@@ -240,6 +243,30 @@ class MpvClient:
         self.command("cycle", "sub-visibility")
         self.show_text("Subtitles: on" if self._safe_get("sub-visibility") else "Subtitles: off")
 
+    def add_subtitle(self, path: str, title: str = "", lang: str = "") -> None:
+        """Attach an external subtitle file and make it the active track."""
+        args: list[Any] = ["sub-add", path, "select"]
+        if lang:
+            args.extend([title or lang, lang])
+        elif title:
+            args.append(title)
+        self.command(*args)
+        self.show_text(f"Subtitle: {title or lang or 'loaded'}")
+
+    def get_sub_delay(self) -> float:
+        value = self._safe_get("sub-delay")
+        return float(value) if isinstance(value, (int, float)) else 0.0
+
+    def set_sub_delay(self, delay: float) -> float:
+        """Set subtitle timing offset (seconds, clamped to ±60); returns it."""
+        delay = max(-SUB_DELAY_LIMIT, min(SUB_DELAY_LIMIT, float(delay)))
+        self.set_property("sub-delay", delay)
+        self.show_text(f"Subtitle delay: {f'{delay:+.1f}s' if delay else '0.0s'}")
+        return delay
+
+    def adjust_sub_delay(self, delta: float) -> float:
+        return self.set_sub_delay(self.get_sub_delay() + delta)
+
     def cycle_audio(self) -> None:
         """Switch to the next audio track (e.g. Spanish → English)."""
         self.command("cycle", "aid")
@@ -322,6 +349,8 @@ CTL_ACTIONS: dict[str, Callable[[MpvClient], Any]] = {
     "mute": lambda c: c.cycle_mute(),
     "unmute": lambda c: c.set_mute(False),
     "sub": lambda c: c.cycle_sub(),
+    "subdelay-": lambda c: c.adjust_sub_delay(-0.5),
+    "subdelay+": lambda c: c.adjust_sub_delay(0.5),
     "audio": lambda c: c.cycle_audio(),
     "p0": lambda c: c.seek_percent(0),
     "p25": lambda c: c.seek_percent(25),

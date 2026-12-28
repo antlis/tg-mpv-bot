@@ -72,6 +72,12 @@ Telegram ─▶ bot.py ─▶ src/commands ─┤
   TMDB movie/TV search results, caches metadata/negative results plus posters under the state
   directory (`metadata_cache.json`, `posters/`), and maps mpv's current media path back to its
   playlist. Empty key = no network and the old text UI; failures degrade to text.
+- `src/subtitles.py` — optional OpenSubtitles REST v1 subtitles for local media
+  (`OPENSUBTITLES_API_KEY` + `OPENSUBTITLES_USERNAME` + `OPENSUBTITLES_PASSWORD`): derives the query
+  from the playing filename plus optional TMDB metadata, caches downloads under
+  `<state dir>/subtitles/`, and never blocks playback on failures. `mpv_ipc.MpvClient.add_subtitle`
+  attaches the file with `sub-add`; `/subdelay` and the panel's `subdelay±` controls (shared
+  `CTL_ACTIONS`) adjust `sub-delay`.
 - `src/playlists.py` — `discover()` (case-insensitive **stable** sort so global indices stay valid
   between a `/library` render and a later `/play <n>`; scans `*.m3u` directly in a playlists dir
   **and one level of nested folders**, whose name becomes the playlist's `subcategory`), `find()`
