@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>tg-mpv-bot</title>
+  <meta name="theme-color" content="#0f1115">
+  <link rel="manifest" href="/mini/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/mini/icon-192.png">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="stylesheet" href="static/style.css">
 </head>
@@ -19,6 +22,7 @@
 
     <section class="card player-card" aria-label="Now playing">
       <div class="now-head">
+        <img id="now-thumb" class="now-thumb" src="/mini/art/placeholder" alt="">
         <div class="now-copy">
           <div class="eyebrow">Now playing</div>
           <div id="now-title" class="now-title">Nothing playing</div>
@@ -47,18 +51,75 @@
         <button type="button" data-ctl="mute">🔇 Mute</button>
         <button type="button" data-ctl="stop" class="danger">⏹ Stop</button>
       </div>
+      <div id="tracks" class="tracks" hidden>
+        <label id="audio-track-label" hidden>Audio
+          <select id="audio-track" aria-label="Audio track"></select>
+        </label>
+        <label id="sub-track-label" hidden>Subtitles
+          <select id="sub-track" aria-label="Subtitle track"></select>
+        </label>
+      </div>
     </section>
 
+    <div class="tabs" role="tablist" aria-label="Mini App sections">
+      <button type="button" id="tab-library" class="tab active" role="tab"
+              aria-selected="true" aria-controls="panel-library">Library</button>
+      <button type="button" id="tab-history" class="tab" role="tab"
+              aria-selected="false" aria-controls="panel-history" tabindex="-1">History</button>
+    </div>
+
+    <section id="panel-library" class="tab-panel" role="tabpanel" aria-labelledby="tab-library">
     <section class="card library-card" aria-label="Library">
       <div class="library-head">
         <h2>Library</h2>
-        <span id="library-count" class="muted"></span>
+        <div class="library-tools">
+          <span id="library-count" class="muted"></span>
+          <div class="view-toggle" role="group" aria-label="Library view">
+            <button type="button" id="view-list" class="view-btn active"
+                    aria-pressed="true" aria-label="List view" title="List view">☰</button>
+            <button type="button" id="view-grid" class="view-btn"
+                    aria-pressed="false" aria-label="Grid view" title="Grid view">▦</button>
+          </div>
+        </div>
       </div>
       <input id="search" type="search" placeholder="Search movies, shows, tutorials…"
              autocomplete="off" aria-label="Search library">
       <div id="categories" class="chips" role="tablist" aria-label="Categories"></div>
+      <div class="filters-row">
+        <select id="genre-filter" aria-label="Filter by genre" hidden>
+          <option value="">All genres</option>
+        </select>
+        <select id="sort-order" aria-label="Sort library">
+          <option value="name-asc">Name A–Z</option>
+          <option value="name-desc">Name Z–A</option>
+          <option value="category">Category</option>
+          <option value="year-desc">Newest</option>
+          <option value="rating-desc">Top rated</option>
+        </select>
+        <span id="metadata-status" class="muted" hidden>Loading TMDB metadata…</span>
+      </div>
       <div id="library-list" class="list" aria-live="polite"></div>
       <div id="library-empty" class="empty" hidden>No playlists match.</div>
+      <div id="pager" class="pager" hidden>
+        <button type="button" id="page-prev" aria-label="Previous page">◀</button>
+        <span id="page-info" class="muted"></span>
+        <button type="button" id="page-next" aria-label="Next page">▶</button>
+      </div>
+    </section>
+    </section>
+
+    <section id="panel-history" class="tab-panel" role="tabpanel" aria-labelledby="tab-history" hidden>
+      <section class="card" aria-label="Play a link or history">
+        <h2 class="section-title">Play a link</h2>
+        <div class="url-row">
+          <input id="url-input" type="url" inputmode="url" placeholder="https://…"
+                 autocomplete="off" aria-label="Video or audio URL">
+          <button type="button" id="url-play" class="accent">Play</button>
+        </div>
+        <h2 class="section-title">History</h2>
+        <div id="history-list" class="history-list"></div>
+        <div id="history-empty" class="empty" hidden>No history yet.</div>
+      </section>
     </section>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

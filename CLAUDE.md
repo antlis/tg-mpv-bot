@@ -146,17 +146,20 @@ Telegram ─▶ bot.py ─▶ src/commands ─┤
   behind `/fix`.
 - `src/lock.py` — `acquire(path)` exclusive `flock`; raises `AlreadyRunning` if a second instance starts.
 - `src/miniapp.py` + `src/static/mini/` — optional **Telegram Mini App** UI at `/mini/` and JSON API
-  (`/mini/api/me|library|status|play|ctl`) served by the same aiohttp app. Authenticated with Telegram
-  WebApp `initData` HMAC using `BOT_TOKEN` plus `ALLOWED_USERS`; `MINI_APP_URL` enables the server,
-  `/mini` command, and persistent chat menu button. `MINI_APP_URL` does not use `REMOTE_PLAY_TOKEN`.
-- `src/remote.py` — the **remote play API** (`POST /play`, `GET /status`, `POST /ctl`; aiohttp), started
-  from `bot.py:main()` for `REMOTE_PLAY_TOKEN` or `MINI_APP_URL`. It is the one listening socket in the bot, so:
-  one bearer-token middleware guards every remote route (`hmac.compare_digest`; `/mini` uses signed Telegram initData), default bind `127.0.0.1:8085`
-  (`REMOTE_PLAY_BIND`), `http(s)` URLs only (mpv also opens files, `ytdl://`, `edl://`), one launch at a
-  time (`_play_lock`), unexpected errors never echoed. `/play` calls `player.play_url` (so hooks, history
-  and resume match a Telegram link) and answers when playback has started. `/status` answers with
-  `MpvClient.read_status()` (`503` while mpv is down); `/ctl` takes `{"action": …}` from
-  `mpv_ipc.CTL_ACTIONS` — the panel's own table — and answers `400`/`503`/`422`.
+  (`/mini/api/me|library|status|play|ctl|history`, `/mini/art/*`) served by its own aiohttp listener
+  (`MINI_APP_BIND`, default `127.0.0.1:8086`). Authenticated with Telegram WebApp `initData` HMAC
+  using `BOT_TOKEN` plus `ALLOWED_USERS`; UI/static/art/API are gated by a signed session cookie
+  (browser link from `/mini`) or `initData`; `MINI_APP_URL` enables the listener, `/mini` command, and
+  persistent chat menu button. `MINI_APP_URL` does not use `REMOTE_PLAY_TOKEN`. Keep the listener on
+  localhost/LAN/Tailscale and put a private HTTPS reverse proxy in front for Telegram.
+- `src/remote.py` — the **remote play API** (`POST /play`, `GET /status`, `POST /ctl`, `/queue`; aiohttp),
+  started from `bot.py:main()` for `REMOTE_PLAY_TOKEN`. One bearer-token middleware guards every remote
+  route (`hmac.compare_digest`), default bind `127.0.0.1:8085` (`REMOTE_PLAY_BIND`), `http(s)` URLs only
+  (mpv also opens files, `ytdl://`, `edl://`), one launch at a time (`_play_lock`), unexpected errors
+  never echoed. `/play` calls `player.play_url` (so hooks, history and resume match a Telegram link)
+  and answers when playback has started. `/status` answers with `MpvClient.read_status()` (`503` while
+  mpv is down); `/ctl` takes `{"action": …}` from `mpv_ipc.CTL_ACTIONS` — the panel's own table — plus
+  `seek`, `audio_track` and `sub_track`, and answers `400`/`503`/`422`.
 - `src/remote_queue.py` — the queue behind `POST /play` with `urls`. The bot streams one link per mpv (a
   yt-dlp pipe), so there is no mpv playlist: a task per queue polls `MpvClient.read_status` and starts the next
   link when mpv vanishes within `NEAR_END` seconds of the end of a video. `player._stop_current` bumps

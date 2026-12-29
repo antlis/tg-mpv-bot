@@ -1026,6 +1026,68 @@ def playback_epoch() -> int:
     return _epoch
 
 
+def _wait_for_socket_gone(settings: Settings, timeout: float = 1.0) -> None:
+    socket_path = Path(settings.mpv_socket)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not socket_path.exists():
+            return
+        time.sleep(0.05)
+
+
+def _info_thumbnail(info: dict) -> str:
+    thumb = info.get("thumbnail")
+    if isinstance(thumb, str) and thumb.startswith(("http://", "https://")):
+        return thumb
+    thumbs = info.get("thumbnails") or []
+    for item in reversed(thumbs):
+        if isinstance(item, dict):
+            url = item.get("url")
+            if isinstance(url, str) and url.startswith(("http://", "https://")):
+                return url
+    return ""
+
+
+def _probe_thumbnail(settings: Settings, url: str) -> str:
+    ytdlp = _ytdlp_bin()
+    if ytdlp is None:
+        return ""
+    cmd = [
+        ytdlp,
+        "--no-warnings",
+        "--skip-download",
+        "--print",
+        "%(thumbnail)s",
+        *_network_cli_args(settings),
+        url,
+    ]
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+            env={**os.environ, "PATH": _augmented_path()},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if line.startswith(("http://", "https://")):
+            return line
+    return ""
+
+
+def _cache_url_thumbnail(settings: Settings, url: str) -> None:
+    try:
+        thumb = _probe_thumbnail(settings, url)
+        if thumb:
+            state.update_history_thumb(settings.state_file, url, thumb)
+    except Exception:  # noqa: BLE001 — artwork is best-effort
+        logger.debug("URL thumbnail lookup failed for %s", url, exc_info=True)
+
+
 def _stop_current(settings: Settings) -> None:
     """Stop whatever is playing before launching the next thing.
 
@@ -1038,6 +1100,7 @@ def _stop_current(settings: Settings) -> None:
     _epoch += 1
     try:
         MpvClient(settings.mpv_socket, timeout=1.0).quit()
+        _wait_for_socket_gone(settings)
         time.sleep(0.3)  # let it release the window/audio device
     except Exception:  # noqa: BLE001 — dead socket / no mpv: nothing to quit
         pass
@@ -1364,6 +1427,9 @@ def play_url(
     if not _is_youtube_url(url) and _ytdlp_bin() is not None:
         logger.info("Skipping probe for non-YouTube URL: %s", url)
         _launch_non_youtube(settings, url, progress, start=start)
+        threading.Thread(
+            target=_cache_url_thumbnail, args=(settings, url), daemon=True
+        ).start()
         return url  # title unknown — mpv will figure it out
 
     try:
@@ -1437,5 +1503,7 @@ def play_url(
             f.close()  # children hold their own duplicates
 
     _run_hook("post-play", settings.post_play_hook, env)
-    state.record_last_played(settings.state_file, url, name=title)  # /last|history
+    state.record_last_played(
+        settings.state_file, url, name=title, thumb=_info_thumbnail(info)
+    )  # /last|history
     return title

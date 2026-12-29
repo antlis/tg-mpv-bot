@@ -330,3 +330,17 @@ def test_settings_defaults_keep_it_off_and_local(monkeypatch):
     assert s.remote_play_token == ""
     assert s.remote_play_bind == "127.0.0.1:8085"
     get_settings.cache_clear()
+
+
+def test_parse_track_ctl_requests():
+    assert remote.parse_ctl_request({"action": "audio_track", "id": 2}) == ("audio_track", 2)
+    assert remote.parse_ctl_request({"action": "sub_track", "id": "no"}) == ("sub_track", "no")
+    for body in (
+        {"action": "audio_track"},
+        {"action": "audio_track", "id": 0},
+        {"action": "audio_track", "id": True},
+        {"action": "audio_track", "id": "no"},
+        {"action": "sub_track", "id": -1},
+    ):
+        with pytest.raises(ValueError):
+            remote.parse_ctl_request(body)

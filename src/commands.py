@@ -23,6 +23,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path, PurePath
 from typing import Any, TypeVar
+from urllib.parse import quote
 
 from aiogram import F, Router
 from aiogram.enums import ParseMode
@@ -75,7 +76,7 @@ from .keyboards import (
     subcategories_keyboard,
     yt_results_keyboard,
 )
-from .miniapp import is_mini_app_url
+from .miniapp import is_mini_app_url, make_browser_token
 from .mpv_ipc import CTL_ACTIONS, MpvClient, MpvError, MpvNotRunning
 
 logger = logging.getLogger(__name__)
@@ -1572,7 +1573,8 @@ def _library_keyboard(pls: list[playlists.Playlist], entries):
 @router.message(Command("mini", "app"))
 async def cmd_mini(message: Message) -> None:
     """Open the Telegram Mini App (library + remote control)."""
-    url = get_settings().mini_app_url
+    settings = get_settings()
+    url = settings.mini_app_url
     if not url:
         await message.reply(
             "📱 Mini App is off — set MINI_APP_URL to its public HTTPS URL "
@@ -1585,13 +1587,16 @@ async def cmd_mini(message: Message) -> None:
             "(Telegram requires HTTPS for Mini Apps)."
         )
         return
+    rows = [[InlineKeyboardButton(text="Open Mini App", web_app=WebAppInfo(url=url))]]
+    bot_token = getattr(settings, "bot_token", "")
+    user = getattr(message, "from_user", None)
+    if bot_token and user is not None:
+        token = make_browser_token(user.id, bot_token)
+        browser_url = f"{url.rstrip('/')}/auth?token={quote(token, safe='')}"
+        rows.append([InlineKeyboardButton(text="Open in browser", url=browser_url)])
     await message.reply(
         "📱 Open the Mini App:",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(text="Open Mini App", web_app=WebAppInfo(url=url))]
-            ]
-        ),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
 
 

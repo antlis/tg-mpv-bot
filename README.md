@@ -410,7 +410,9 @@ Only `BOT_TOKEN` is required.
 | `YTDL_UPDATE_DAYS` | `0` | If >0, auto-update yt-dlp every N days (recommended: `7`) and report version bumps in chat |
 | `REMOTE_PLAY_TOKEN` | *(none, API off)* | Turns on the [remote play API](#remote-play-api) and is the bearer token it requires |
 | `REMOTE_PLAY_BIND` | `127.0.0.1:8085` | `host:port` the remote play API listens on (a LAN or Tailscale address to reach it from other machines) |
-| `MINI_APP_URL` | *(none, off)* | Public HTTPS URL of the Mini App page (ending in `/mini/`, behind an HTTPS reverse proxy); `/mini` sends a WebApp button and bot startup registers a persistent chat menu button |
+| `MINI_APP_URL` | *(none, off)* | HTTPS URL of the Mini App page (ending in `/mini/`, behind a private LAN/Tailscale HTTPS reverse proxy); `/mini` sends a WebApp button and bot startup registers a persistent chat menu button |
+| `MINI_APP_BIND` | `127.0.0.1:8086` | `host:port` the Mini App listener binds to; keep it on localhost/LAN/Tailscale and point the HTTPS proxy at it |
+| `BOT_USERNAME` | *(none)* | Bot username without `@` for the Telegram Login Widget on the browser sign-in page; register the `MINI_APP_URL` domain with `@BotFather` `/setdomain` first. Empty = browser-token link only |
 | `TMDB_API_KEY` | *(none, metadata off)* | Free TMDB v3 API key for movie/show/cartoon posters, descriptions, cast, genres, rating and runtime (cached in the state directory) |
 | `OPENSUBTITLES_API_KEY` / `OPENSUBTITLES_USERNAME` / `OPENSUBTITLES_PASSWORD` | *(none, off)* | OpenSubtitles REST credentials (consumer API key + site login) enabling `/sub <lang>` to fetch subtitles for local media, cached under `<state dir>/subtitles/`; all three required |
 | `STATE_FILE` | `~/.local/state/tg-mpv-bot/state.json` | Watch history / notification target; the SQLite watch state lives next to it as `watch_state.db` |
@@ -424,10 +426,10 @@ Play a link on the TV without opening Telegram — and drive the player afterwar
 phone shortcut, a home-automation rule, a browser bookmarklet or any app that can send an HTTP
 request.
 
-Off by default. Everything else in the bot is outbound-only (Telegram polling); this is the one
-place it listens, so it needs `REMOTE_PLAY_TOKEN` and binds to `127.0.0.1:8085` unless you set
-`REMOTE_PLAY_BIND` (use a LAN or Tailscale address, never a public one). Every request carries
-`Authorization: Bearer $REMOTE_PLAY_TOKEN`.
+Off by default. Everything else in the bot is outbound-only (Telegram polling); the remote API is
+one of the bot's two optional listeners (the Mini App uses its own `MINI_APP_BIND`), so it needs
+`REMOTE_PLAY_TOKEN` and binds to `127.0.0.1:8085` unless you set `REMOTE_PLAY_BIND` (use a LAN or
+Tailscale address, never a public one). Every request carries `Authorization: Bearer $REMOTE_PLAY_TOKEN`.
 
 ```bash
 H="Authorization: Bearer $REMOTE_PLAY_TOKEN"
@@ -490,24 +492,41 @@ reach it through an SSH tunnel (`ssh -L 8085:127.0.0.1:8085 tv-box`).
 ## Telegram Mini App
 
 Optional mobile web UI for browsing the library and controlling playback — open it from Telegram
-with `/mini` (alias `/app`) or the persistent menu button. It is served by the same aiohttp server
-as the [remote play API](#remote-play-api).
+with `/mini` (alias `/app`) or the persistent menu button. It has its own aiohttp listener
+(`MINI_APP_BIND`, default `127.0.0.1:8086`), separate from the [remote play API](#remote-play-api)
+listener (`REMOTE_PLAY_BIND`), so you can expose only the Mini App to a private LAN/Tailscale
+reverse proxy without also exposing the bearer-token API.
 
 ```bash
-# Public HTTPS URL ending in /mini/ — your reverse proxy terminates TLS
-MINI_APP_URL=https://bot.example.com/mini/
-REMOTE_PLAY_BIND=127.0.0.1:8085   # still the bot's only listening socket
+# HTTPS URL ending in /mini/ — a private LAN/Tailscale reverse proxy terminates TLS
+MINI_APP_URL=https://homelab.tailnet.example/mini/
+MINI_APP_BIND=127.0.0.1:8086      # or a LAN/Tailscale address, never public
 ```
 
-Point an HTTPS reverse proxy (Caddy, nginx, Tailscale Serve, …) at `http://127.0.0.1:8085`,
-forwarding `/mini/` (including `/mini/static/` and `/mini/api/`). Telegram requires HTTPS for Web
-App buttons. Setting `MINI_APP_URL` — with or without `REMOTE_PLAY_TOKEN` — starts the aiohttp
-server; `/mini/` itself needs no bearer token. Every `/mini/api/*` request is authenticated with
-Telegram's signed `initData` (HMAC-SHA256 using `BOT_TOKEN`, max 24h old) and the same
-`ALLOWED_USERS` allowlist as the bot; `REMOTE_PLAY_TOKEN` is not used by the Mini App. The UI shows
-now-playing status, transport/volume/seek/stop controls and a searchable, category-filtered
-playlist browser; `POST /mini/api/play` launches through the normal `player.play` path. Without
-`MINI_APP_URL`, `/mini` explains how to configure it and no menu button is registered.
+Point a private HTTPS reverse proxy (Caddy, nginx, Tailscale Serve, …) at `MINI_APP_BIND`,
+forwarding `/mini/` (including `/mini/static/`, `/mini/api/` and `/mini/art/`). Telegram requires
+HTTPS for Web App buttons; prefer a LAN/Tailscale-only hostname instead of the public
+`gtamusic.duckdns.org` endpoint. Do not expose this listener directly to the internet: the UI,
+static assets, artwork and API are gated by a signed session cookie (or Telegram `initData` on API
+calls), with the same `ALLOWED_USERS` allowlist as the bot. `/mini/` serves the sign-in page
+directly when unauthenticated (keeping Telegram's `#tgWebAppData` fragment intact), signs in
+automatically inside Telegram, or accepts the short-lived browser link from `/mini` at
+`/mini/auth?token=…`. When `BOT_USERNAME` is set, the sign-in page also offers the Telegram Login
+Widget and validates its signed payload with `BOT_TOKEN` before issuing the same session cookie.
+`REMOTE_PLAY_TOKEN` is not used by the Mini App.
+
+The UI is installable as a PWA: `/mini/manifest.webmanifest`, `/mini/sw.js` and the icons are
+served by the same listener (public, no user data), while the app shell and API stay gated. The
+service worker caches only static shell assets and leaves `/mini/api/` and `/mini/auth` on the
+network so Telegram `initData` and Login Widget sessions keep working.
+
+The UI shows accurate now-playing status, current-media artwork (local/TMDB/placeholder fallback),
+transport/volume/seek/stop controls, audio/subtitle track selection when mpv exposes tracks, a
+searchable, category-filtered playlist browser with list/grid views, pagination, sorting and genre
+filtering, a history browser with replay/resume, and URL paste playback. `POST /mini/api/play`
+launches through the normal `player.play` / `player.play_url` paths.
+
+Without `MINI_APP_URL`, `/mini` explains how to configure it and no menu button is registered.
 
 ## Tests & lint
 

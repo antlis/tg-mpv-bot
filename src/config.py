@@ -97,6 +97,9 @@ def _default_playlist_dirs() -> list[Path]:
 @dataclass(frozen=True)
 class Settings:
     bot_token: str
+    # Bot username without @ for the Telegram Login Widget on the browser
+    # sign-in page. Empty = browser-token links only.
+    bot_username: str = ""
     allowed_users: list[int] = field(default_factory=list)
     api_server_url: str = ""
     # Host path of the local Bot API server's /var/lib/telegram-bot-api dir.
@@ -167,6 +170,9 @@ class Settings:
     # Telegram Mini App (src/miniapp.py): public HTTPS URL of the /mini/ page.
     # May be set together with or without REMOTE_PLAY_TOKEN. Empty = off.
     mini_app_url: str = ""
+    # Separate listener for the Mini App UI/API. Keep it on loopback, a LAN
+    # address, or a Tailscale address — never the public remote API endpoint.
+    mini_app_bind: str = "127.0.0.1:8086"
     # Optional TMDB v3 API key: enables movie/show/cartoon posters and
     # descriptions in /library cards and the now-playing panel. Empty = off.
     tmdb_api_key: str = ""
@@ -216,6 +222,7 @@ def get_settings() -> Settings:
 
     return Settings(
         bot_token=token,
+        bot_username=os.environ.get("BOT_USERNAME", "").strip().lstrip("@"),
         allowed_users=_parse_int_list(os.environ.get("ALLOWED_USERS", "")),
         api_server_url=os.environ.get("API_SERVER_URL", ""),
         api_local_files_dir=os.environ.get("API_LOCAL_FILES_DIR", ""),
@@ -248,6 +255,8 @@ def get_settings() -> Settings:
         remote_play_token=os.environ.get("REMOTE_PLAY_TOKEN", "").strip(),
         remote_play_bind=os.environ.get("REMOTE_PLAY_BIND", "127.0.0.1:8085").strip() or "127.0.0.1:8085",
         mini_app_url=os.environ.get("MINI_APP_URL", "").strip(),
+        mini_app_bind=os.environ.get("MINI_APP_BIND", "127.0.0.1:8086").strip()
+        or "127.0.0.1:8086",
         tmdb_api_key=os.environ.get("TMDB_API_KEY", "").strip(),
         opensubtitles_api_key=os.environ.get("OPENSUBTITLES_API_KEY", "").strip(),
         opensubtitles_username=os.environ.get("OPENSUBTITLES_USERNAME", "").strip(),

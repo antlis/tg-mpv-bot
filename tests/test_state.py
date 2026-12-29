@@ -60,6 +60,15 @@ def test_migrates_pre_history_format(tmp_path):
     assert entry.name == "old"
 
 
+def test_delete_history_entry_removes_migrated_entry(tmp_path):
+    sf = tmp_path / "state.json"
+    pl = tmp_path / "old.m3u"
+    pl.write_text("x")
+    sf.write_text(f'{{"last_played": "{pl}", "at": 5}}')
+    state.delete_history_entry(sf, str(pl))
+    assert state.history(sf) == []
+
+
 def test_last_played_missing_state_file(tmp_path):
     assert state.last_played(tmp_path / "nope.json") is None
     assert state.history(tmp_path / "nope.json") == []
