@@ -97,6 +97,9 @@ def _default_playlist_dirs() -> list[Path]:
 @dataclass(frozen=True)
 class Settings:
     bot_token: str
+    # Bot username without @ for the Telegram Login Widget on the browser
+    # sign-in page. Empty = browser-token links only.
+    bot_username: str = ""
     allowed_users: list[int] = field(default_factory=list)
     api_server_url: str = ""
     # Host path of the local Bot API server's /var/lib/telegram-bot-api dir.
@@ -219,6 +222,7 @@ def get_settings() -> Settings:
 
     return Settings(
         bot_token=token,
+        bot_username=os.environ.get("BOT_USERNAME", "").strip().lstrip("@"),
         allowed_users=_parse_int_list(os.environ.get("ALLOWED_USERS", "")),
         api_server_url=os.environ.get("API_SERVER_URL", ""),
         api_local_files_dir=os.environ.get("API_LOCAL_FILES_DIR", ""),

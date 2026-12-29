@@ -412,6 +412,7 @@ Only `BOT_TOKEN` is required.
 | `REMOTE_PLAY_BIND` | `127.0.0.1:8085` | `host:port` the remote play API listens on (a LAN or Tailscale address to reach it from other machines) |
 | `MINI_APP_URL` | *(none, off)* | HTTPS URL of the Mini App page (ending in `/mini/`, behind a private LAN/Tailscale HTTPS reverse proxy); `/mini` sends a WebApp button and bot startup registers a persistent chat menu button |
 | `MINI_APP_BIND` | `127.0.0.1:8086` | `host:port` the Mini App listener binds to; keep it on localhost/LAN/Tailscale and point the HTTPS proxy at it |
+| `BOT_USERNAME` | *(none)* | Bot username without `@` for the Telegram Login Widget on the browser sign-in page; register the `MINI_APP_URL` domain with `@BotFather` `/setdomain` first. Empty = browser-token link only |
 | `TMDB_API_KEY` | *(none, metadata off)* | Free TMDB v3 API key for movie/show/cartoon posters, descriptions, cast, genres, rating and runtime (cached in the state directory) |
 | `OPENSUBTITLES_API_KEY` / `OPENSUBTITLES_USERNAME` / `OPENSUBTITLES_PASSWORD` | *(none, off)* | OpenSubtitles REST credentials (consumer API key + site login) enabling `/sub <lang>` to fetch subtitles for local media, cached under `<state dir>/subtitles/`; all three required |
 | `STATE_FILE` | `~/.local/state/tg-mpv-bot/state.json` | Watch history / notification target; the SQLite watch state lives next to it as `watch_state.db` |
@@ -510,7 +511,14 @@ static assets, artwork and API are gated by a signed session cookie (or Telegram
 calls), with the same `ALLOWED_USERS` allowlist as the bot. `/mini/` serves the sign-in page
 directly when unauthenticated (keeping Telegram's `#tgWebAppData` fragment intact), signs in
 automatically inside Telegram, or accepts the short-lived browser link from `/mini` at
-`/mini/auth?token=…`. `REMOTE_PLAY_TOKEN` is not used by the Mini App.
+`/mini/auth?token=…`. When `BOT_USERNAME` is set, the sign-in page also offers the Telegram Login
+Widget and validates its signed payload with `BOT_TOKEN` before issuing the same session cookie.
+`REMOTE_PLAY_TOKEN` is not used by the Mini App.
+
+The UI is installable as a PWA: `/mini/manifest.webmanifest`, `/mini/sw.js` and the icons are
+served by the same listener (public, no user data), while the app shell and API stay gated. The
+service worker caches only static shell assets and leaves `/mini/api/` and `/mini/auth` on the
+network so Telegram `initData` and Login Widget sessions keep working.
 
 The UI shows accurate now-playing status, current-media artwork (local/TMDB/placeholder fallback),
 transport/volume/seek/stop controls, audio/subtitle track selection when mpv exposes tracks, a

@@ -46,6 +46,26 @@ def auth_headers(user_id: int = 42, *, token: str = TOKEN) -> dict[str, str]:
     return {"X-Telegram-Init-Data": make_init_data(user_id=user_id, token=token)}
 
 
+def make_login_payload(
+    *,
+    user_id: int = 42,
+    token: str = TOKEN,
+    auth_date: int | None = None,
+    first_name: str = "Test",
+    username: str = "tester",
+) -> dict[str, str]:
+    fields = {
+        "auth_date": str(int(time.time()) if auth_date is None else auth_date),
+        "first_name": first_name,
+        "id": str(user_id),
+        "username": username,
+    }
+    check_string = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
+    secret = hashlib.sha256(token.encode()).digest()
+    fields["hash"] = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
+    return fields
+
+
 # ── initData validation ──────────────────────────────────────────────
 
 
@@ -103,6 +123,37 @@ def test_init_data_rejects_bad_user_payloads():
         fields["hash"] = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
         with pytest.raises(ValueError):
             miniapp.validate_init_data(urlencode(fields), TOKEN)
+
+
+def test_login_widget_validates_payload_and_rejects_tampering():
+    payload = make_login_payload(user_id=42)
+    user = miniapp.validate_login_widget(payload, TOKEN)
+    assert user == miniapp.MiniUser(id=42, first_name="Test", username="tester")
+
+    with pytest.raises(ValueError):
+        miniapp.validate_login_widget(payload, "wrong-token")
+    tampered = dict(payload, first_name="Evil")
+    with pytest.raises(ValueError):
+        miniapp.validate_login_widget(tampered, TOKEN)
+
+
+def test_login_widget_rejects_expired_and_malformed_payloads():
+    now = 1_700_000_000
+    with pytest.raises(ValueError):
+        miniapp.validate_login_widget(
+            make_login_payload(auth_date=now - miniapp.LOGIN_WIDGET_MAX_AGE - 1),
+            TOKEN,
+            now=now,
+        )
+    with pytest.raises(ValueError):
+        miniapp.validate_login_widget(
+            make_login_payload(auth_date=now + miniapp.LOGIN_WIDGET_FUTURE_SKEW + 1),
+            TOKEN,
+            now=now,
+        )
+    for payload in (None, [], {}, {"hash": "x"}, dict(make_login_payload(), id=True)):
+        with pytest.raises(ValueError):
+            miniapp.validate_login_widget(payload, TOKEN)
 
 
 def test_mini_app_url_helper():
@@ -203,6 +254,69 @@ async def test_static_ui_and_art_require_auth(client):
     auth = await client.get("/mini/auth")
     assert auth.status == 200
     assert "telegram-web-app.js" in await auth.text()
+
+
+async def test_login_widget_session_and_auth_page(tmp_path):
+    settings = Settings(
+        bot_token=TOKEN,
+        bot_username="@test_bot",
+        allowed_users=[42],
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[],
+    )
+    async with TestClient(TestServer(miniapp.make_app(settings))) as client:
+        page = await client.get("/mini/")
+        text = await page.text()
+        assert "telegram-widget.js?22" in text
+        assert '"test_bot"' in text
+
+        resp = await client.post(
+            "/mini/api/session", json={"telegram": make_login_payload(user_id=42)}
+        )
+        assert resp.status == 200
+        assert (await resp.json())["user"]["id"] == 42
+        me = await client.get("/mini/api/me")
+        assert me.status == 200
+
+        denied = await client.post(
+            "/mini/api/session", json={"telegram": make_login_payload(user_id=99)}
+        )
+        assert denied.status == 403
+
+
+async def test_pwa_assets_are_served_and_linked(client):
+    manifest = await client.get("/mini/manifest.webmanifest")
+    assert manifest.status == 200
+    data = await manifest.json()
+    assert data["start_url"] == "/mini/"
+    assert data["display"] == "standalone"
+    assert {"192x192", "512x512"} <= {icon["sizes"] for icon in data["icons"]}
+
+    sw = await client.get("/mini/sw.js")
+    assert sw.status == 200
+    assert sw.headers.get("Service-Worker-Allowed") == "/mini/"
+    sw_text = await sw.text()
+    assert 'addEventListener("fetch"' in sw_text
+    assert "/mini/api/" in sw_text
+
+    for icon in ("/mini/icon-192.png", "/mini/icon-512.png"):
+        resp = await client.get(icon)
+        assert resp.status == 200
+        assert resp.content_type == "image/png"
+
+    page = await client.get("/mini/")
+    assert page.status == 200
+    assert 'rel="manifest"' in await page.text()
+
+    # PWA assets are public; the app shell and JS still require auth.
+    assert (await client.get("/mini/static/app.js")).status == 401
+    session = await client.post("/mini/api/session", json={"init_data": make_init_data()})
+    assert session.status == 200
+    page = await client.get("/mini/")
+    assert 'rel="manifest"' in await page.text()
+    js = await client.get("/mini/static/app.js")
+    assert js.status == 200
+    assert "serviceWorker.register" in await js.text()
 
 
 async def test_session_cookie_from_init_data_unlocks_ui_and_art(client):

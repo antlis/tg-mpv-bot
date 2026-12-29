@@ -828,6 +828,10 @@
     });
   }
 
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/mini/sw.js", { scope: "/mini/" }).catch(() => {});
+  }
+
   async function start() {
     if (tg) {
       tg.ready();
