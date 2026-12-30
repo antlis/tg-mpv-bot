@@ -320,7 +320,7 @@ async def test_pwa_assets_are_served_and_linked(client):
     assert 'rel="manifest"' in await page.text()
     js = await client.get("/mini/static/app.js")
     assert js.status == 200
-    assert "serviceWorker.register" in await js.text()
+    assert "updateViaCache" in await js.text()
 
 
 async def test_session_cookie_from_init_data_unlocks_ui_and_art(client):

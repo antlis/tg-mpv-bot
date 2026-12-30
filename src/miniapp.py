@@ -609,7 +609,10 @@ async def _api_session(request: web.Request) -> web.Response:
 
 async def _index(_request: web.Request) -> web.StreamResponse:
     try:
-        return web.FileResponse(STATIC_DIR / "index.html")
+        return web.FileResponse(
+            STATIC_DIR / "index.html",
+            headers={"Cache-Control": "no-cache"},
+        )
     except OSError:
         return _error(404, "Mini App UI not found")
 

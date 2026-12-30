@@ -1019,7 +1019,10 @@
   }
 
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/mini/sw.js", { scope: "/mini/" }).catch(() => {});
+    navigator.serviceWorker
+      .register("/mini/sw.js", { scope: "/mini/", updateViaCache: "none" })
+      .then((registration) => registration.update())
+      .catch(() => {});
   }
 
   async function start() {
