@@ -15,8 +15,9 @@ import hmac
 import html
 import json
 import logging
+import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -42,10 +43,12 @@ _PUBLIC_PATHS = {
     "/mini/api/session",
     "/mini/manifest.webmanifest",
     "/mini/sw.js",
+    "/mini/favicon.svg",
     "/mini/icon-192.png",
     "/mini/icon-512.png",
 }
 SETTINGS_KEY = web.AppKey("settings", Settings)
+BOT_KEY = web.AppKey("miniapp_bot", object)
 _ART_PLACEHOLDER = Path(__file__).resolve().parent.parent / "assets" / "radio-placeholder.png"
 _IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".avif")
 
@@ -61,6 +64,9 @@ class MiniUser:
 class _MiniAppState:
     metadata_task: asyncio.Task | None = None
     playlists: list[playlists.Playlist] | None = None
+    media_index: dict[str, playlists.Playlist] | None = None
+    media_index_task: asyncio.Task | None = None
+    media_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 STATE_KEY = web.AppKey("miniapp_state", _MiniAppState)
@@ -283,7 +289,11 @@ def validate_login_widget(
 
 
 def _error(status: int, message: str) -> web.Response:
-    return web.json_response({"ok": False, "error": message}, status=status)
+    return web.json_response(
+        {"ok": False, "error": message},
+        status=status,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _init_data_from_request(request: web.Request) -> str:
@@ -351,6 +361,7 @@ _AUTH_HTML = """<!doctype html>
   <title>tg-mpv-bot</title>
   <meta name="theme-color" content="#0f1115">
   <link rel="manifest" href="/mini/manifest.webmanifest">
+  <link rel="icon" href="/mini/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/mini/icon-192.png">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
@@ -498,7 +509,11 @@ async def auth_middleware(
 ) -> web.StreamResponse:
     """Gate the Mini App UI, static assets, artwork and API by session or initData."""
     path = request.path
-    if path in _PUBLIC_PATHS or not path.startswith("/mini"):
+    if (
+        path in _PUBLIC_PATHS
+        or path.startswith("/mini/static/")
+        or not path.startswith("/mini")
+    ):
         return await handler(request)
     settings = request.app[SETTINGS_KEY]
     if not enabled(settings):
@@ -517,7 +532,9 @@ async def auth_middleware(
             logger.warning("Rejected Mini App request from user %s: not allowed", user.id)
             return _error(403, "forbidden")
         request[MINI_USER_KEY] = user
-        return await handler(request)
+        response = await handler(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
     user = _request_user(request, settings)
     if user is None:
         if path in ("/mini", "/mini/"):
@@ -602,7 +619,10 @@ async def _api_session(request: web.Request) -> web.Response:
 
 async def _index(_request: web.Request) -> web.StreamResponse:
     try:
-        return web.FileResponse(STATIC_DIR / "index.html")
+        return web.FileResponse(
+            STATIC_DIR / "index.html",
+            headers={"Cache-Control": "no-cache"},
+        )
     except OSError:
         return _error(404, "Mini App UI not found")
 
@@ -631,6 +651,16 @@ async def _service_worker(_request: web.Request) -> web.Response:
             "Cache-Control": "no-cache",
             "Service-Worker-Allowed": "/mini/",
         },
+    )
+
+
+async def _favicon(_request: web.Request) -> web.StreamResponse:
+    path = STATIC_DIR / "favicon.svg"
+    if not path.is_file():
+        return _error(404, "Mini App favicon not found")
+    return web.FileResponse(
+        path,
+        headers={"Cache-Control": "public, max-age=86400"},
     )
 
 
@@ -697,32 +727,85 @@ def _playlist_image(playlist: playlists.Playlist) -> Path | None:
     return _find_local_image(playlist.path)
 
 
-def _playlist_for_current(
-    pls: list[playlists.Playlist], media_path: str | None
-) -> playlists.Playlist | None:
-    if not media_path:
-        return None
-    found = metadata.playlist_for_media(pls, media_path)
-    if found is not None:
-        return found
-    try:
-        target = Path(media_path).resolve()
-    except OSError:
-        target = Path(media_path)
+def _media_path_key(path: str | Path) -> str:
+    return os.path.normpath(os.path.abspath(str(path)))
+
+
+def _build_media_index(pls: list[playlists.Playlist]) -> dict[str, playlists.Playlist]:
+    index: dict[str, playlists.Playlist] = {}
     for playlist in pls:
         try:
-            if playlist.path.resolve() == target:
-                return playlist
+            entries = playlists.read_entries(playlist.path)
         except OSError:
             continue
-    return None
+        for entry in entries:
+            candidate = metadata._local_path(entry)
+            if candidate is None:
+                continue
+            if not candidate.is_absolute():
+                candidate = playlist.path.parent / candidate
+            index.setdefault(_media_path_key(candidate), playlist)
+    return index
+
+
+async def _build_media_index_task(app: web.Application, pls: list[playlists.Playlist]) -> None:
+    try:
+        index = await asyncio.to_thread(_build_media_index, pls)
+    except Exception:
+        logger.exception("Mini App media index build failed")
+        index = {}
+    state = app[STATE_KEY]
+    if state.playlists is pls:
+        state.media_index = index
+        state.media_cache.clear()
+
+
+def _ensure_media_index_task(app: web.Application, pls: list[playlists.Playlist]) -> None:
+    state = app[STATE_KEY]
+    if state.media_index is not None:
+        return
+    if state.media_index_task is not None and not state.media_index_task.done():
+        return
+    state.media_index_task = asyncio.create_task(_build_media_index_task(app, pls))
+
+
+async def _current_media_cached(
+    request: web.Request, settings: Settings, status: dict[str, Any]
+) -> dict[str, Any]:
+    state = request.app[STATE_KEY]
+    media_path = status.get("path") if isinstance(status.get("path"), str) else ""
+    cache_key = media_path or "__none__"
+    cached = state.media_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    local = (
+        metadata._local_path(media_path)
+        if media_path and not media_path.startswith(("http://", "https://"))
+        else None
+    )
+    if local is not None and state.media_index is None:
+        pls = await _cached_playlists(request)
+        _ensure_media_index_task(request.app, pls)
+        return {
+            "id": "",
+            "title": status.get("title") or "",
+            "category": "",
+            "poster": "/mini/art/placeholder",
+        }
+    playlist = None
+    if local is not None and state.media_index is not None:
+        playlist = state.media_index.get(_media_path_key(local))
+    media = await asyncio.to_thread(_current_media, settings, status, playlist)
+    if len(state.media_cache) > 64:
+        state.media_cache.clear()
+    state.media_cache[cache_key] = media
+    return media
 
 
 def _current_media(
-    settings: Settings, status: dict[str, Any], pls: list[playlists.Playlist]
+    settings: Settings, status: dict[str, Any], playlist: playlists.Playlist | None
 ) -> dict[str, Any]:
     media_path = status.get("path") if isinstance(status.get("path"), str) else None
-    playlist = _playlist_for_current(pls, media_path)
     if playlist is not None:
         meta = None
         if settings.tmdb_api_key:
@@ -856,14 +939,27 @@ def _ensure_metadata_warm(
 
 async def _cleanup_metadata(app: web.Application) -> None:
     state = app[STATE_KEY]
-    task = state.metadata_task
-    if task is not None and not task.done():
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+    for task in (state.metadata_task, state.media_index_task):
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
     state.metadata_task = None
+    state.media_index_task = None
+
+
+async def _cached_playlists(
+    request: web.Request, *, refresh: bool = False
+) -> list[playlists.Playlist]:
+    state = request.app[STATE_KEY]
+    if not refresh and state.playlists is not None:
+        return state.playlists
+    settings = _settings(request)
+    pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
+    state.playlists = pls
+    return pls
 
 
 async def _api_library(request: web.Request) -> web.Response:
@@ -873,7 +969,14 @@ async def _api_library(request: web.Request) -> web.Response:
     except Exception:
         logger.exception("Mini App library scan failed")
         return _error(500, "library scan failed")
-    request.app[STATE_KEY].playlists = pls
+    state = request.app[STATE_KEY]
+    state.playlists = pls
+    state.media_index = None
+    state.media_cache.clear()
+    if state.media_index_task is not None and not state.media_index_task.done():
+        state.media_index_task.cancel()
+    state.media_index_task = None
+    _ensure_media_index_task(request.app, pls)
     if settings.tmdb_api_key and missing:
         _ensure_metadata_warm(request.app, settings, missing)
     payload["metadata_warming"] = _metadata_task_running(request.app)
@@ -921,8 +1024,7 @@ async def _api_status(request: web.Request) -> web.Response:
         logger.exception("Mini App status failed")
         return _error(500, "status failed")
     try:
-        pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
-        media = await asyncio.to_thread(_current_media, settings, status, pls)
+        media = await _current_media_cached(request, settings, status)
     except Exception:
         logger.exception("Mini App current media lookup failed")
         media = {"id": "", "title": status.get("title") or "", "category": "", "poster": "/mini/art/placeholder"}
@@ -938,8 +1040,29 @@ async def _api_status(request: web.Request) -> web.Response:
         pass
     except Exception:
         logger.debug("Mini App track lookup failed", exc_info=True)
+    night = False
+    video_night = False
+    try:
+        client = remote._client(settings)
+        night = bool(await asyncio.to_thread(client.night_enabled))
+        video_night = bool(await asyncio.to_thread(client.video_night_enabled))
+    except (MpvNotRunning, MpvError, AttributeError):
+        pass
+    except Exception:
+        logger.debug("Mini App night mode lookup failed", exc_info=True)
+    from src import commands
+
     payload = {k: v for k, v in status.items() if k != "path"}
-    payload.update({"media": media, "tracks": tracks, "epoch": player.playback_epoch()})
+    payload.update(
+        {
+            "media": media,
+            "tracks": tracks,
+            "night": night,
+            "video_night": video_night,
+            "recording": commands._is_recording(),
+            "epoch": player.playback_epoch(),
+        }
+    )
     return web.json_response({"ok": True, **payload})
 
 
@@ -966,7 +1089,7 @@ async def _api_play(request: web.Request) -> web.Response:
         if not isinstance(playlist_id, str) or not playlist_id:
             return _error(400, "id must be a non-empty string")
         try:
-            pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
+            pls = await _cached_playlists(request)
         except Exception:
             logger.exception("Mini App library scan failed")
             return _error(500, "library scan failed")
@@ -1023,6 +1146,16 @@ async def _api_play(request: web.Request) -> web.Response:
         except Exception:
             logger.exception("Mini App play failed")
             return _error(500, "playback failed")
+    user = request[MINI_USER_KEY]
+    state.set_notify_chat(settings.state_file, user.id)
+    bot = request.app.get(BOT_KEY)
+    if bot is not None:
+        from src import commands
+
+        try:
+            await commands.start_live_panel(bot, user.id, settings)
+        except Exception:
+            logger.exception("Mini App live panel failed")
     return web.json_response(
         {"ok": True, "title": title, "epoch": player.playback_epoch()}
     )
@@ -1035,6 +1168,33 @@ async def _api_ctl(request: web.Request) -> web.Response:
         body = await request.json()
     except ValueError:
         return _error(400, "expected a JSON object")
+    action = body.get("action") if isinstance(body, dict) else None
+    if action in ("snap", "record"):
+        bot = request.app.get(BOT_KEY)
+        if bot is None:
+            return _error(503, "bot unavailable")
+        user = request[MINI_USER_KEY]
+        from src import commands
+
+        try:
+            if action == "snap":
+                err = await commands.send_screenshot(bot, user.id)
+                recording = None
+            else:
+                recording, err = await commands.toggle_recording(bot, user.id)
+        except Exception:
+            logger.exception("Mini App %s failed", action)
+            return _error(500, "capture failed")
+        if err:
+            return _error(503, err)
+        if action == "record":
+            try:
+                await commands.sync_live_panel(bot, _settings(request), force=True)
+            except Exception:
+                logger.exception("Mini App live panel sync failed")
+        return web.json_response(
+            {"ok": True, "action": action, "recording": recording}
+        )
     try:
         action, position = remote.parse_ctl_request(body)
     except ValueError as exc:
@@ -1049,6 +1209,14 @@ async def _api_ctl(request: web.Request) -> web.Response:
     except Exception:
         logger.exception("Mini App ctl failed")
         return _error(500, "control failed")
+    bot = request.app.get(BOT_KEY)
+    if bot is not None:
+        from src import commands
+
+        try:
+            await commands.sync_live_panel(bot, _settings(request), force=True)
+        except Exception:
+            logger.exception("Mini App live panel sync failed")
     return web.json_response({"ok": True, "action": action})
 
 
@@ -1137,7 +1305,7 @@ async def _api_art(request: web.Request) -> web.StreamResponse:
                 image = _find_local_image(target)
     else:
         try:
-            pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
+            pls = await _cached_playlists(request)
         except Exception:
             pls = []
         playlist = next((pl for pl in pls if _playlist_id(pl.path) == token), None)
@@ -1156,6 +1324,7 @@ def add_routes(app: web.Application) -> None:
     app.router.add_get("/mini/auth", _auth_page)
     app.router.add_get("/mini/manifest.webmanifest", _manifest)
     app.router.add_get("/mini/sw.js", _service_worker)
+    app.router.add_get("/mini/favicon.svg", _favicon)
     app.router.add_get("/mini/icon-192.png", _pwa_icon)
     app.router.add_get("/mini/icon-512.png", _pwa_icon)
     app.router.add_post("/mini/api/session", _api_session)
@@ -1176,19 +1345,20 @@ def enabled(settings: Settings) -> bool:
     return is_mini_app_url(settings.mini_app_url)
 
 
-def make_app(settings: Settings) -> web.Application:
+def make_app(settings: Settings, bot: Any = None) -> web.Application:
     app = web.Application(middlewares=[auth_middleware])
     app[SETTINGS_KEY] = settings
+    app[BOT_KEY] = bot
     if enabled(settings):
         add_routes(app)
     return app
 
 
-async def start(settings: Settings) -> web.AppRunner | None:
+async def start(settings: Settings, bot: Any = None) -> web.AppRunner | None:
     """Start the private Mini App listener when configured; runner or None."""
     if not enabled(settings):
         return None
-    runner = web.AppRunner(make_app(settings))
+    runner = web.AppRunner(make_app(settings, bot=bot))
     await runner.setup()
     host, _, port = settings.mini_app_bind.rpartition(":")
     await web.TCPSite(runner, host or "127.0.0.1", int(port)).start()

@@ -71,6 +71,7 @@ def _build_menu() -> list[BotCommand]:
         BotCommand(command="sleep", description="Stop playback after N minutes"),
         BotCommand(command="random", description="Play a random playlist"),
         BotCommand(command="night", description="Toggle loudness normalization"),
+        BotCommand(command="video_night", description="Toggle warm/dim video night mode"),
         BotCommand(command="audio", description="Switch audio track"),
         BotCommand(command="sub", description="Cycle subtitles or fetch by language (/sub en)"),
         BotCommand(command="sub_toggle", description="Show/hide subtitles"),
@@ -233,13 +234,14 @@ async def main() -> None:
     # End-of-playback notifications (episode advanced / playlist finished).
     from src import notify
     asyncio.create_task(notify.run(bot, settings))
+    asyncio.create_task(_live_panel_loop(bot, settings))
 
     if settings.ytdlp_update_days > 0:
         asyncio.create_task(_ytdlp_update_loop(bot, settings))
         logger.info("yt-dlp auto-update every %d day(s)", settings.ytdlp_update_days)
 
-    remote_runner = await remote.start(settings)
-    mini_runner = await miniapp.start(settings)
+    remote_runner = await remote.start(settings, bot=bot)
+    mini_runner = await miniapp.start(settings, bot=bot)
 
     logger.info("tg-mpv-bot starting (polling)...")
     try:
@@ -266,6 +268,18 @@ async def _ytdlp_update_loop(bot: Bot, settings) -> None:
                 await bot.send_message(chat, f"🔄 Auto-update: {result}")
         except Exception:
             logger.exception("yt-dlp auto-update failed")
+
+
+async def _live_panel_loop(bot: Bot, settings) -> None:
+    """Keep the tracked Telegram panel in sync with mpv across all clients."""
+    from src import commands
+
+    while True:
+        await asyncio.sleep(2)
+        try:
+            await commands.sync_live_panel(bot, settings)
+        except Exception:
+            logger.exception("Live panel sync failed")
 
 
 async def _scan_loop(settings) -> None:

@@ -111,6 +111,22 @@ def test_notify_chat_roundtrip(tmp_path):
     assert state.history(sf)
 
 
+def test_live_panel_roundtrip_and_clear(tmp_path):
+    sf = tmp_path / "state.json"
+    assert state.live_panel(sf) is None
+    state.set_live_panel(sf, 42, 100, photo=True, poster="/tmp/p.jpg")
+    assert state.live_panel(sf) == {
+        "chat_id": 42,
+        "message_id": 100,
+        "photo": True,
+        "poster": "/tmp/p.jpg",
+    }
+    state.clear_live_panel(sf, message_id=99)  # other message: untouched
+    assert state.live_panel(sf) is not None
+    state.clear_live_panel(sf, message_id=100)
+    assert state.live_panel(sf) is None
+
+
 def test_notify_enabled_default_on(tmp_path):
     sf = tmp_path / "state.json"
     assert state.notify_enabled(sf) is True

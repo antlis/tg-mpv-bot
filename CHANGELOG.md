@@ -3,15 +3,33 @@
 Notable changes to **tg-mpv-bot**. Format based on
 [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [1.20.0] — 2026-12-31
 ### Added
-- **Mini App library controls**: list/grid view toggle with persisted selection, TMDB thumbnails,
-  pagination, sorting and genre filtering when `TMDB_API_KEY` is configured.
-- **Mini App playback and history**: accurate now-playing/status, current-media artwork with
-  local/TMDB/placeholder fallback, audio/subtitle track selection, history replay/resume, URL paste
-  playback and URL thumbnails.
+- **Mini App & PWA**: `/mini` (`/app`) now opens a full library browser and remote, with an
+  "Open in browser" link for desktop/mobile browser use and PWA installation. The settings gear
+  opens a separate page with persisted light/dark theme, grid columns and items per page.
+- **Mini App controls and capture**: accurate now-playing/progress and mute state, transport, seek,
+  volume, audio/subtitle tracks, screenshot and recording controls posted to the bot chat, video
+  night mode, searchable history, URL playback above the tabs, category filter reset, list/grid
+  views, pagination, sorting, genre filtering, TMDB thumbnails and refreshed styling.
+- **Video night mode**: `mpv` warm/dim video filter, toggled from the Mini App Day/Night control and
+  the new `/video_night` Telegram command; `/night` remains audio loudness normalization.
+- **Live now-playing panel sync**: starting playback from the Mini App or remote API posts a
+  now-playing panel to Telegram, and playback/control changes from Telegram, Mini App, PWA and
+  remote API keep it updated.
 - **Private Mini App listener**: `MINI_APP_BIND` (default `127.0.0.1:8086`) serves the Mini App
-  separately from the remote play API; authentication remains Telegram `initData` + `ALLOWED_USERS`.
+  separately from the remote play API; authentication supports Telegram `initData`, browser tokens
+  and the Login Widget, with `ALLOWED_USERS` enforced.
+
+### Fixed
+- Mini App static assets are served publicly so the service worker can install, while app shell,
+  artwork and API remain session-gated.
+- Service worker cache busting and network-first static assets prevent stale Mini App UIs.
+- Transport controls are disabled while mpv is idle instead of reporting "mpv is not running".
+- Mini App status resyncs after external playback changes and no longer blocks on playlist/media
+  disk scans during polling.
+- README, landing-page docs and `.env.example` describe Mini App/PWA access, settings, capture,
+  night modes and live panel sync.
 
 ## [1.19.0] — 2026-12-28
 ### Added

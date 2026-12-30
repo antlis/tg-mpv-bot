@@ -232,17 +232,17 @@ async def client(app_settings: Settings):
         yield c
 
 
-async def test_static_ui_and_art_require_auth(client):
+async def test_app_shell_and_art_require_auth(client):
     page = await client.get("/mini/", allow_redirects=False)
     assert page.status == 200
     assert "telegram-web-app.js" in await page.text()
     assert "Sign in" in await page.text()
 
     js = await client.get("/mini/static/app.js")
-    assert js.status == 401
+    assert js.status == 200
 
     css = await client.get("/mini/static/style.css")
-    assert css.status == 401
+    assert css.status == 200
 
     art = await client.get("/mini/art/placeholder")
     assert art.status == 401
@@ -304,19 +304,23 @@ async def test_pwa_assets_are_served_and_linked(client):
         assert resp.status == 200
         assert resp.content_type == "image/png"
 
+    favicon = await client.get("/mini/favicon.svg")
+    assert favicon.status == 200
+    assert favicon.content_type == "image/svg+xml"
+
     page = await client.get("/mini/")
     assert page.status == 200
     assert 'rel="manifest"' in await page.text()
 
-    # PWA assets are public; the app shell and JS still require auth.
-    assert (await client.get("/mini/static/app.js")).status == 401
+    # Static assets are public so the service worker can cache the shell.
+    assert (await client.get("/mini/static/app.js")).status == 200
     session = await client.post("/mini/api/session", json={"init_data": make_init_data()})
     assert session.status == 200
     page = await client.get("/mini/")
     assert 'rel="manifest"' in await page.text()
     js = await client.get("/mini/static/app.js")
     assert js.status == 200
-    assert "serviceWorker.register" in await js.text()
+    assert "updateViaCache" in await js.text()
 
 
 async def test_session_cookie_from_init_data_unlocks_ui_and_art(client):
@@ -514,19 +518,46 @@ async def test_library_starts_background_metadata_warmup(tmp_path, monkeypatch):
         assert meta["metadata_warming"] is False
 
 
-async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv):
+async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv, monkeypatch):
+    monkeypatch.setattr(
+        FakeMpvClient, "video_night_enabled", lambda self: True, raising=False
+    )
     resp = await client.get("/mini/api/status", headers=auth_headers())
     assert resp.status == 200
+    assert resp.headers["Cache-Control"] == "no-store"
     body = await resp.json()
     assert body["ok"] is True
     assert body["playing"] is True
     assert body["title"] == "Heat"
     assert body["queue"] is None
+    assert body["video_night"] is True
 
     fake_mpv.error = MpvNotRunning("mpv is not running")
     down = await client.get("/mini/api/status", headers=auth_headers())
     assert down.status == 503
+    assert down.headers["Cache-Control"] == "no-store"
     assert (await down.json())["error"] == "mpv is not running"
+
+
+async def test_status_uses_cached_playlist_scan(client, fake_mpv, monkeypatch):
+    calls = 0
+    original = playlists.discover
+
+    def spy(dirs):
+        nonlocal calls
+        calls += 1
+        return original(dirs)
+
+    monkeypatch.setattr(playlists, "discover", spy)
+
+    library = await client.get("/mini/api/library", headers=auth_headers())
+    assert library.status == 200
+    assert calls == 1
+
+    for _ in range(3):
+        resp = await client.get("/mini/api/status", headers=auth_headers())
+        assert resp.status == 200
+    assert calls == 1
 
 
 async def test_status_enriches_current_media_with_local_art(tmp_path, fake_mpv, monkeypatch):
@@ -547,7 +578,13 @@ async def test_status_enriches_current_media_with_local_art(tmp_path, fake_mpv, 
     )
     monkeypatch.setattr(FakeMpvClient, "status", {"playing": True, "title": "Heat", "path": str(media)})
     async with TestClient(TestServer(miniapp.make_app(settings))) as client:
-        body = await (await client.get("/mini/api/status", headers=auth_headers())).json()
+        await client.get("/mini/api/library", headers=auth_headers())
+        body = {}
+        for _ in range(100):
+            body = await (await client.get("/mini/api/status", headers=auth_headers())).json()
+            if body["media"]["category"] == "movie":
+                break
+            await asyncio.sleep(0.01)
         media_info = body["media"]
         assert media_info["title"] == "Heat"
         assert media_info["category"] == "movie"
@@ -559,6 +596,46 @@ async def test_status_enriches_current_media_with_local_art(tmp_path, fake_mpv, 
         assert await art.read() == b"jpeg-bytes"
         placeholder = await client.get("/mini/art/placeholder", headers=auth_headers())
         assert placeholder.status == 200
+
+
+async def test_status_returns_immediately_while_media_index_builds(tmp_path, fake_mpv, monkeypatch):
+    playlists_dir = tmp_path / "movie" / "playlists"
+    playlists_dir.mkdir(parents=True)
+    media = tmp_path / "movie" / "Heat.mkv"
+    media.write_bytes(b"x")
+    (playlists_dir / "Heat.m3u").write_text(f"{media}\n")
+    settings = Settings(
+        bot_token=TOKEN,
+        allowed_users=[42],
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[playlists_dir],
+        state_file=tmp_path / "state.json",
+    )
+    original = miniapp._build_media_index
+
+    def slow_index(pls):
+        time.sleep(0.3)
+        return original(pls)
+
+    monkeypatch.setattr(miniapp, "_build_media_index", slow_index)
+    monkeypatch.setattr(FakeMpvClient, "status", {"playing": True, "title": "Heat", "path": str(media)})
+    async with TestClient(TestServer(miniapp.make_app(settings))) as client:
+        await client.get("/mini/api/library", headers=auth_headers())
+        started = time.monotonic()
+        first = await client.get("/mini/api/status", headers=auth_headers())
+        assert time.monotonic() - started < 0.25
+        assert first.status == 200
+        first_body = await first.json()
+        assert first_body["playing"] is True
+        assert first_body["media"]["title"] == "Heat"
+        for _ in range(100):
+            task = client.server.app[miniapp.STATE_KEY].media_index_task
+            if task is not None and task.done():
+                break
+            await asyncio.sleep(0.01)
+        later = await (await client.get("/mini/api/status", headers=auth_headers())).json()
+        assert later["media"]["title"] == "Heat"
+        assert later["media"]["category"] == "movie"
 
 
 async def test_status_uses_url_thumbnail_from_history(client, fake_mpv, monkeypatch):
@@ -651,6 +728,50 @@ async def test_history_delete_persists(client):
         headers=auth_headers(),
     )
     assert resp.status == 400
+
+
+async def test_play_starts_live_panel_in_user_chat(app_settings, monkeypatch):
+    fake_bot = object()
+    calls = []
+
+    async def fake_start(bot, chat_id, settings=None):
+        calls.append((bot, chat_id, settings))
+
+    monkeypatch.setattr(commands, "start_live_panel", fake_start)
+    monkeypatch.setattr(
+        player, "play_url", lambda settings, url, progress, start: "Title"
+    )
+    async with TestClient(
+        TestServer(miniapp.make_app(app_settings, bot=fake_bot))
+    ) as client:
+        resp = await client.post(
+            "/mini/api/play",
+            json={"url": "https://example.com/v"},
+            headers=auth_headers(),
+        )
+        assert resp.status == 200
+    assert calls == [(fake_bot, 42, app_settings)]
+    assert state.notify_chat(app_settings.state_file) == 42
+
+
+async def test_ctl_syncs_live_panel_with_bot(app_settings, fake_mpv, monkeypatch):
+    fake_bot = object()
+    calls = []
+
+    async def fake_sync(bot, settings, *, force=False):
+        calls.append((bot, settings, force))
+
+    monkeypatch.setattr(commands, "sync_live_panel", fake_sync)
+    async with TestClient(
+        TestServer(miniapp.make_app(app_settings, bot=fake_bot))
+    ) as client:
+        resp = await client.post(
+            "/mini/api/ctl",
+            json={"action": "toggle"},
+            headers=auth_headers(),
+        )
+        assert resp.status == 200
+    assert calls == [(fake_bot, app_settings, True)]
 
 
 async def test_play_url_validates_and_launches(client, monkeypatch):
@@ -748,6 +869,20 @@ async def test_ctl_runs_shared_actions(client, fake_mpv):
     assert resp.status == 200
     assert fake_mpv.calls == [("seek_absolute", (42.5,))]
 
+    fake_mpv.calls.clear()
+    resp = await client.post(
+        "/mini/api/ctl", json={"action": "night"}, headers=auth_headers()
+    )
+    assert resp.status == 200
+    assert fake_mpv.calls == [("toggle_night", ())]
+
+    fake_mpv.calls.clear()
+    resp = await client.post(
+        "/mini/api/ctl", json={"action": "video_night"}, headers=auth_headers()
+    )
+    assert resp.status == 200
+    assert fake_mpv.calls == [("toggle_video_night", ())]
+
     before = list(fake_mpv.calls)
     bad = await client.post(
         "/mini/api/ctl", json={"action": "explode"}, headers=auth_headers()
@@ -755,6 +890,50 @@ async def test_ctl_runs_shared_actions(client, fake_mpv):
     assert bad.status == 400
     assert "toggle" in (await bad.json())["error"]
     assert fake_mpv.calls == before
+
+
+async def test_ctl_capture_and_record_use_bot(tmp_path, monkeypatch):
+    settings = Settings(
+        bot_token=TOKEN,
+        allowed_users=[42],
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[],
+        state_file=tmp_path / "state.json",
+    )
+    fake_bot = object()
+    calls = []
+
+    async def fake_shot(bot, chat_id):
+        calls.append(("snap", bot, chat_id))
+        return None
+
+    async def fake_record(bot, chat_id):
+        calls.append(("record", bot, chat_id))
+        return True, None
+
+    monkeypatch.setattr(commands, "send_screenshot", fake_shot)
+    monkeypatch.setattr(commands, "toggle_recording", fake_record)
+    async with TestClient(TestServer(miniapp.make_app(settings, bot=fake_bot))) as client:
+        snap = await client.post(
+            "/mini/api/ctl", json={"action": "snap"}, headers=auth_headers()
+        )
+        assert snap.status == 200
+        assert (await snap.json())["action"] == "snap"
+
+        record = await client.post(
+            "/mini/api/ctl", json={"action": "record"}, headers=auth_headers()
+        )
+        assert record.status == 200
+        assert (await record.json())["recording"] is True
+
+    assert calls == [("snap", fake_bot, 42), ("record", fake_bot, 42)]
+
+
+async def test_ctl_capture_requires_bot(client):
+    resp = await client.post(
+        "/mini/api/ctl", json={"action": "snap"}, headers=auth_headers()
+    )
+    assert resp.status == 503
 
 
 async def test_ctl_maps_mpv_errors(client, fake_mpv):

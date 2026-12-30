@@ -25,7 +25,7 @@ from pathlib import Path, PurePath
 from typing import Any, TypeVar
 from urllib.parse import quote
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
@@ -52,7 +52,7 @@ from . import (
     subtitles,
     watch_state,
 )
-from .config import get_settings
+from .config import Settings, get_settings
 from .gta_radio import GTA_STATIONS, all_stations, station_art_url
 from .keyboards import (
     PER_PAGE,
@@ -81,6 +81,10 @@ from .mpv_ipc import CTL_ACTIONS, MpvClient, MpvError, MpvNotRunning
 
 logger = logging.getLogger(__name__)
 router = Router(name="mpv_commands")
+
+_live_panel_sig: tuple[Any, ...] | None = None
+_live_panel_edited_at = 0.0
+_LIVE_PANEL_POSITION_SECS = 15.0
 
 T = TypeVar("T")
 
@@ -687,6 +691,20 @@ async def cmd_night(message: Message) -> None:
     )
 
 
+@router.message(Command("video_night"))
+async def cmd_video_night(message: Message) -> None:
+    """Toggle the warm, dimmed video filter for late-night viewing."""
+    on, err = await _ipc(lambda c: c.toggle_video_night())
+    await message.reply(
+        err
+        or (
+            "🌙 Video night mode ON — warm, dimmed video"
+            if on
+            else "☀ Video night mode off"
+        )
+    )
+
+
 # ── Sleep timer ─────────────────────────────────────────────────────
 
 _sleep_task: asyncio.Task | None = None
@@ -812,26 +830,47 @@ def _take_screenshot(client: MpvClient) -> tuple[str, str]:
     return str(path), f"📸 {title} — {pos} / {dur}"
 
 
-async def _capture_and_send(target: Message) -> None:
-    """Screenshot the current frame and reply with it to ``target``.
+def _reply_kwargs(reply_to: int | None) -> dict[str, Any]:
+    return {"reply_to_message_id": reply_to} if reply_to else {}
 
-    Shared by ``/shot`` and the panel's 📸 button; failures reply in chat
-    with the same wording the command has always used.
+
+async def _send_chat_message(
+    bot: Bot, chat_id: int, text: str, reply_to: int | None = None
+) -> Message:
+    return await bot.send_message(chat_id, text, **_reply_kwargs(reply_to))
+
+
+async def send_screenshot(
+    bot: Bot, chat_id: int, *, reply_to: int | None = None
+) -> str | None:
+    """Screenshot the current frame and send it to a Telegram chat.
+
+    Shared by ``/shot``, the panel's 📸 button and the Mini App control.
+    Returns the error text when capture failed, or ``None`` on success.
     """
     res, err = await _ipc(_take_screenshot)
     if err:
-        await target.reply(err)
-        return
+        await _send_chat_message(bot, chat_id, err, reply_to)
+        return err
     path, caption = res
     shot = Path(path)
     if not shot.is_file() or shot.stat().st_size == 0:
         shot.unlink(missing_ok=True)
-        await target.reply("❌ mpv produced no screenshot (is video playing?)")
-        return
+        err = "❌ mpv produced no screenshot (is video playing?)"
+        await _send_chat_message(bot, chat_id, err, reply_to)
+        return err
     try:
-        await target.reply_photo(FSInputFile(path), caption=caption)
+        await bot.send_photo(
+            chat_id, FSInputFile(path), caption=caption, **_reply_kwargs(reply_to)
+        )
     finally:
         shot.unlink(missing_ok=True)
+    return None
+
+
+async def _capture_and_send(target: Message) -> None:
+    """Screenshot the current frame and reply with it to ``target``."""
+    await send_screenshot(target.bot, target.chat.id, reply_to=target.message_id)
 
 
 @router.message(Command("shot", "screenshot"))
@@ -864,28 +903,35 @@ def _record_source(client: MpvClient) -> dict | None:
     }
 
 
-async def _toggle_record(
-    message: Message, secs: int = recorder.RECORD_MAX, start_secs: int | None = None
-) -> None:
-    """Start a recording of the current media, or stop & send the running one."""
+async def toggle_recording(
+    bot: Bot,
+    chat_id: int,
+    secs: int = recorder.RECORD_MAX,
+    start_secs: int | None = None,
+    *,
+    reply_to: int | None = None,
+) -> tuple[bool, str | None]:
+    """Start or stop recording the current media; returns ``(recording, error)``."""
     global _recording
     if _recording is not None:  # toggle off
         _recording["stop"].set()
-        await message.reply("⏹ Stopping & sending the recording…")
-        return
+        await _send_chat_message(bot, chat_id, "⏹ Stopping & sending the recording…", reply_to)
+        return False, None
     info, err = await _ipc(_record_source)
     if err:
-        await message.reply(err)
-        return
+        await _send_chat_message(bot, chat_id, err, reply_to)
+        return _recording is not None, err
     if not info:
-        await message.reply("⏹ Nothing is playing to record.")
-        return
+        err = "⏹ Nothing is playing to record."
+        await _send_chat_message(bot, chat_id, err, reply_to)
+        return False, err
     is_http = str(info["src"]).startswith("http")
     not_downloaded_yet = False
     if start_secs is not None and not is_http:
         if info["dur"] and info["dur"] > 0 and start_secs >= info["dur"]:
-            await message.reply("❌ Start time is beyond the end of the track.")
-            return
+            err = "❌ Start time is beyond the end of the track."
+            await _send_chat_message(bot, chat_id, err, reply_to)
+            return False, err
         not_downloaded_yet = start_secs > info["pos"] + 5
     ext = "mp4" if info["video"] else "ogg"
     out = str(Path(tempfile.gettempdir()) / f"tg-mpv-rec-{uuid.uuid4().hex}.{ext}")
@@ -897,8 +943,9 @@ async def _toggle_record(
     try:
         proc = await recorder.spawn(args, errlog)
     except Exception as exc:  # noqa: BLE001 — surface any spawn failure to the user
-        await message.reply(f"❌ couldn't start recording: {exc}")
-        return
+        err = f"❌ couldn't start recording: {exc}"
+        await _send_chat_message(bot, chat_id, err, reply_to)
+        return False, err
     kind = "video" if info["video"] else "audio"
     if start_secs is not None and not is_http:
         range_note = f"\n⏱ {_fmt_time(start_secs)} → {_fmt_time(start_secs + secs)}"
@@ -908,9 +955,12 @@ async def _toggle_record(
         range_note = f"\n(start offset ignored for live streams — recording {_fmt_time(secs)} from now)"
     else:
         range_note = ""
-    status = await message.reply(
+    status = await _send_chat_message(
+        bot,
+        chat_id,
         f"🔴 Recording {kind}: {html.escape(str(info['name'])[:60])}…{range_note}\n"
-        "Send /record again (or tap ⏺ Stop) to finish."
+        "Send /record again (or tap ⏺ Stop) to finish.",
+        reply_to,
     )
     _recording = {
         "proc": proc,
@@ -920,11 +970,21 @@ async def _toggle_record(
         "name": str(info["name"]),
         "stop": asyncio.Event(),
         "status": status,
-        "bot": message.bot,
-        "chat_id": message.chat.id,
+        "bot": bot,
+        "chat_id": chat_id,
         "start": time.time(),
     }
     asyncio.ensure_future(_record_watch())
+    return True, None
+
+
+async def _toggle_record(
+    message: Message, secs: int = recorder.RECORD_MAX, start_secs: int | None = None
+) -> None:
+    """Start a recording of the current media, or stop & send the running one."""
+    await toggle_recording(
+        message.bot, message.chat.id, secs, start_secs, reply_to=message.message_id
+    )
 
 
 async def _record_watch() -> None:
@@ -1206,10 +1266,28 @@ async def _current_playlist(media_path: str | None) -> playlists.Playlist | None
     return await asyncio.to_thread(find)
 
 
-async def _send_panel(message: Message, *, edit: bool = False) -> None:
-    """Render the now-playing panel (status text + transport buttons)."""
-    state, err = await _ipc(_panel_state)
-    body, paused, media_path = state if state else (err, None, None)
+def _remember_live_panel(
+    message: Any, *, photo: bool = False, poster: Path | None = None
+) -> None:
+    """Track the bot message that mirrors mpv state for all clients."""
+    chat_id = getattr(getattr(message, "chat", None), "id", None)
+    message_id = getattr(message, "message_id", None)
+    if not isinstance(chat_id, int) or not isinstance(message_id, int):
+        return
+    state.set_live_panel(
+        get_settings().state_file,
+        chat_id,
+        message_id,
+        photo=photo,
+        poster=str(poster) if photo and poster else "",
+    )
+
+
+async def _panel_payload() -> tuple[
+    str, InlineKeyboardMarkup, metadata.MediaMeta | None, Path | None
+]:
+    result, err = await _ipc(_panel_state)
+    body, paused, media_path = result if result else (err, None, None)
     watched = await _watched_for_path(media_path)
     kb = now_playing_keyboard(
         paused,
@@ -1219,6 +1297,175 @@ async def _send_panel(message: Message, *, edit: bool = False) -> None:
     )
     meta, poster = await _meta_and_poster(await _current_playlist(media_path))
     caption = _panel_caption(body, meta, replace_title=True) if meta else body
+    return caption, kb, meta, poster
+
+
+def _panel_signature(client: MpvClient) -> tuple[Any, ...]:
+    return (
+        client._safe_get("media-title") or client._safe_get("filename"),
+        client._safe_get("pause"),
+        client._safe_get("volume"),
+        client._safe_get("playlist-pos-1"),
+        client._safe_get("playlist-count"),
+        client._safe_get("loop-playlist"),
+        client._safe_get("path"),
+        client._safe_get("metadata/icy-title"),
+    )
+
+
+async def _send_new_panel(
+    bot: Bot,
+    chat_id: int,
+    caption: str,
+    kb: InlineKeyboardMarkup,
+    meta: metadata.MediaMeta | None,
+    poster: Path | None,
+) -> Message | None:
+    if meta is not None and poster is not None:
+        try:
+            return await bot.send_photo(
+                chat_id=chat_id,
+                photo=FSInputFile(poster),
+                caption=caption,
+                reply_markup=kb,
+            )
+        except TelegramBadRequest:
+            pass  # bad/oversized poster — fall back to text
+    return await bot.send_message(chat_id=chat_id, text=caption, reply_markup=kb)
+
+
+async def start_live_panel(
+    bot: Bot, chat_id: int, settings: Settings | None = None
+) -> None:
+    """Post a fresh now-playing panel for a playback started outside Telegram."""
+    global _live_panel_sig, _live_panel_edited_at
+    settings = settings or get_settings()
+    old = state.live_panel(settings.state_file)
+    if old is not None and old["chat_id"] == chat_id:
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=old["message_id"])
+        except Exception:  # noqa: BLE001 — old panel may already be gone
+            pass
+    for _ in range(6):  # let mpv finish mapping before rendering the first panel
+        title, _ = await _ipc(
+            lambda c: c._safe_get("media-title") or c._safe_get("filename")
+        )
+        if title:
+            break
+        await asyncio.sleep(0.5)
+    caption, kb, meta, poster = await _panel_payload()
+    sent = await _send_new_panel(bot, chat_id, caption, kb, meta, poster)
+    if sent is None:
+        return
+    message_id = getattr(sent, "message_id", None)
+    if isinstance(message_id, int):
+        state.set_live_panel(
+            settings.state_file,
+            chat_id,
+            message_id,
+            photo=meta is not None and poster is not None,
+            poster=str(poster) if meta is not None and poster is not None else "",
+        )
+    sig, _ = await _ipc(_panel_signature)
+    _live_panel_sig = ("idle",) if sig is None else sig
+    _live_panel_edited_at = time.monotonic()
+
+
+async def sync_live_panel(
+    bot: Bot, settings: Settings, *, force: bool = False
+) -> bool:
+    """Edit the tracked panel when mpv state changes; safe to call often."""
+    global _live_panel_sig, _live_panel_edited_at
+    panel = state.live_panel(settings.state_file)
+    if panel is None:
+        return False
+    sig, _ = await _ipc(_panel_signature)
+    sig_key = ("idle",) if sig is None else sig
+    now = time.monotonic()
+    if not force and sig_key == _live_panel_sig:
+        if sig is None or now - _live_panel_edited_at < _LIVE_PANEL_POSITION_SECS:
+            return False
+    if sig is None:
+        caption = "⏹ Nothing playing"
+        kb = now_playing_keyboard(
+            None,
+            recording=_is_recording(),
+            upload=settings.enable_upload,
+            watched=None,
+        )
+        meta, poster = None, None
+    else:
+        caption, kb, meta, poster = await _panel_payload()
+    photo = meta is not None and poster is not None
+    poster_s = str(poster) if photo and poster is not None else ""
+    chat_id, message_id = panel["chat_id"], panel["message_id"]
+    try:
+        if photo and panel["photo"]:
+            if panel["poster"] == poster_s:
+                await bot.edit_message_caption(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    caption=caption,
+                    reply_markup=kb,
+                )
+            else:
+                await bot.edit_message_media(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    media=InputMediaPhoto(
+                        media=FSInputFile(poster), caption=caption
+                    ),
+                    reply_markup=kb,
+                )
+                state.set_live_panel(
+                    settings.state_file,
+                    chat_id,
+                    message_id,
+                    photo=True,
+                    poster=poster_s,
+                )
+        elif not photo and not panel["photo"]:
+            await bot.edit_message_text(
+                text=caption,
+                chat_id=chat_id,
+                message_id=message_id,
+                reply_markup=kb,
+            )
+        else:
+            await bot.delete_message(chat_id=chat_id, message_id=message_id)
+            sent = await _send_new_panel(
+                bot, chat_id, caption, kb, meta, poster
+            )
+            sent_id = getattr(sent, "message_id", None)
+            if not isinstance(sent_id, int):
+                return False
+            state.set_live_panel(
+                settings.state_file,
+                chat_id,
+                sent_id,
+                photo=photo,
+                poster=poster_s,
+            )
+    except TelegramBadRequest as exc:
+        text = str(exc)
+        if "message is not modified" not in text:
+            if "message to edit not found" in text or "message can't be edited" in text:
+                state.clear_live_panel(settings.state_file, message_id=message_id)
+            else:
+                logger.warning("Live panel update failed: %s", exc)
+            _live_panel_sig = None
+            return False
+    except Exception:  # noqa: BLE001 — panel decoration must not kill sync
+        logger.exception("Live panel update failed")
+        return False
+    _live_panel_sig = sig_key
+    _live_panel_edited_at = now
+    return True
+
+
+async def _send_panel(message: Message, *, edit: bool = False) -> None:
+    """Render the now-playing panel (status text + transport buttons)."""
+    caption, kb, meta, poster = await _panel_payload()
     if edit:
         if getattr(message, "photo", None):
             if meta is not None and poster is not None:
@@ -1227,29 +1474,36 @@ async def _send_panel(message: Message, *, edit: bool = False) -> None:
                         InputMediaPhoto(media=FSInputFile(poster), caption=caption),
                         reply_markup=kb,
                     )
+                    _remember_live_panel(message, photo=True, poster=poster)
                 except TelegramBadRequest:
                     pass  # unchanged/unsupported media edit — keep the panel usable
             else:
                 # A photo panel cannot become text in place; replace the message so
                 # playback without metadata never shows the previous film's poster.
                 try:
-                    await message.answer(caption, reply_markup=kb)
+                    sent = await message.answer(caption, reply_markup=kb)
                     await message.delete()
+                    _remember_live_panel(sent)
                 except TelegramBadRequest:
                     pass
         else:
             try:
                 await message.edit_text(caption, reply_markup=kb)
+                _remember_live_panel(message)
             except TelegramBadRequest:
                 pass  # "message is not modified" when nothing changed — ignore
         return
     if meta is not None and poster is not None:
         try:
-            await message.reply_photo(FSInputFile(poster), caption=caption, reply_markup=kb)
+            sent = await message.reply_photo(
+                FSInputFile(poster), caption=caption, reply_markup=kb
+            )
+            _remember_live_panel(sent, photo=True, poster=poster)
             return
         except TelegramBadRequest:
             pass  # bad/oversized poster — fall back to text
-    await message.reply(body, reply_markup=kb)
+    sent = await message.reply(caption, reply_markup=kb)
+    _remember_live_panel(sent)
 
 
 @router.message(Command("info", "status", "panel"))
@@ -1284,21 +1538,24 @@ async def _reply_playing(
     kb = await panel_markup()
     if meta is not None and poster is not None:
         try:
-            await message.reply_photo(
+            sent = await message.reply_photo(
                 FSInputFile(poster),
                 caption=_panel_caption(text, meta),
                 reply_markup=kb,
             )
+            _remember_live_panel(sent, photo=True, poster=poster)
             return
         except TelegramBadRequest:
             pass  # bad/oversized poster — fall back to text
-    await message.reply(text, reply_markup=kb)
+    sent = await message.reply(text, reply_markup=kb)
+    _remember_live_panel(sent)
 
 
 async def _edit_playing(message: Message, text: str) -> None:
     """Edit ``message`` into ``text`` plus the transport panel."""
     try:
         await message.edit_text(text, reply_markup=await panel_markup())
+        _remember_live_panel(message)
     except TelegramBadRequest:
         pass  # "message is not modified" when nothing changed — ignore
 
@@ -1468,6 +1725,9 @@ async def cb_ctl(query: CallbackQuery) -> None:
             await query.message.delete()
         except TelegramBadRequest:
             pass  # already deleted
+        message_id = getattr(query.message, "message_id", None)
+        if isinstance(message_id, int):
+            state.clear_live_panel(get_settings().state_file, message_id=message_id)
         return
     if action == "snap":  # screenshot the current frame into the chat
         await query.answer("📸 capturing…")
@@ -1763,18 +2023,25 @@ async def cb_media_play(query: CallbackQuery) -> None:
     if getattr(query.message, "photo", None):
         try:
             await query.message.edit_caption(caption=caption, reply_markup=kb)
+            _remember_live_panel(
+                query.message,
+                photo=meta is not None and poster is not None,
+                poster=poster,
+            )
             return
         except TelegramBadRequest:
             pass
     if meta is not None and poster is not None:
         try:
-            await query.message.reply_photo(
+            sent = await query.message.reply_photo(
                 FSInputFile(poster), caption=caption, reply_markup=kb
             )
+            _remember_live_panel(sent, photo=True, poster=poster)
             return
         except TelegramBadRequest:
             pass
-    await query.message.reply(base, reply_markup=kb)
+    sent = await query.message.reply(base, reply_markup=kb)
+    _remember_live_panel(sent)
 
 
 @router.callback_query(F.data == "mback")
@@ -2414,7 +2681,8 @@ async def cmd_help(message: Message) -> None:
         "<b>/speed</b> [x] — playback speed (buttons or value)\n"
         "<b>/sleep</b> &lt;time&gt; — stop playback after e.g. 45m / 1.5h\n"
         "<b>/random</b> [category] — play a random playlist\n"
-        "<b>/night</b> — loudness normalization for late-night viewing\n"
+        "<b>/night</b> — audio loudness normalization for late-night viewing\n"
+        "<b>/video_night</b> — warm/dim video filter for late-night viewing\n"
         "<b>/shuffle</b> · <b>/loop</b>\n"
         "<b>/audio</b> switch audio track\n"
         "<b>/sub</b> [lang] — cycle tracks, or fetch subtitles for the current file (e.g. <code>/sub en</code>)\n"

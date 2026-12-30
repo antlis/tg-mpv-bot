@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src import commands, metadata
+from src import commands, metadata, state
 from src.config import get_settings
 from src.playlists import Playlist
 
@@ -38,6 +38,17 @@ class FakeQuery:
         self.data = data
         self.message = message
         self.answer = AsyncMock()
+
+
+class FakeBot:
+    def __init__(self, message_id=55):
+        self.sent = SimpleNamespace(message_id=message_id)
+        self.send_message = AsyncMock(return_value=self.sent)
+        self.send_photo = AsyncMock(return_value=self.sent)
+        self.delete_message = AsyncMock()
+        self.edit_message_text = AsyncMock()
+        self.edit_message_caption = AsyncMock()
+        self.edit_message_media = AsyncMock()
 
 
 def _meta():
@@ -273,6 +284,54 @@ async def test_cb_media_play_rejects_malformed_callback(monkeypatch):
     assert plays == []
     query.answer.assert_awaited_once()
     assert query.answer.await_args.kwargs.get("show_alert") is True
+
+
+async def test_start_live_panel_posts_and_tracks_message(
+    tmp_path, settings, monkeypatch
+):
+    commands._live_panel_sig = None
+    commands._live_panel_edited_at = 0.0
+    monkeypatch.setattr(
+        commands,
+        "_panel_payload",
+        AsyncMock(return_value=("🎬 Title\n▶ playing", "kb", None, None)),
+    )
+    monkeypatch.setattr(commands, "_ipc", AsyncMock(return_value=(("sig",), None)))
+    state.set_live_panel(settings.state_file, 123, 44)
+    bot = FakeBot(55)
+    await commands.start_live_panel(bot, 123, settings)
+    bot.delete_message.assert_awaited_once_with(chat_id=123, message_id=44)
+    bot.send_message.assert_awaited_once()
+    assert bot.send_message.await_args.kwargs["text"] == "🎬 Title\n▶ playing"
+    panel = state.live_panel(settings.state_file)
+    assert panel == {
+        "chat_id": 123,
+        "message_id": 55,
+        "photo": False,
+        "poster": "",
+    }
+
+
+async def test_sync_live_panel_edits_once_and_throttles(
+    tmp_path, settings, monkeypatch
+):
+    commands._live_panel_sig = None
+    commands._live_panel_edited_at = 0.0
+    state.set_live_panel(settings.state_file, 123, 55)
+    bot = FakeBot()
+    monkeypatch.setattr(commands, "_ipc", AsyncMock(return_value=(("sig",), None)))
+    monkeypatch.setattr(
+        commands,
+        "_panel_payload",
+        AsyncMock(return_value=("updated", "kb", None, None)),
+    )
+    assert await commands.sync_live_panel(bot, settings, force=True) is True
+    bot.edit_message_text.assert_awaited_once_with(
+        text="updated", chat_id=123, message_id=55, reply_markup="kb"
+    )
+    bot.edit_message_text.reset_mock()
+    assert await commands.sync_live_panel(bot, settings) is False
+    bot.edit_message_text.assert_not_awaited()
 
 
 async def test_send_panel_falls_back_to_text_without_metadata(

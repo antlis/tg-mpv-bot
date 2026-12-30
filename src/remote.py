@@ -26,7 +26,7 @@ from typing import Any
 
 from aiohttp import web
 
-from src import player, remote_queue
+from src import player, remote_queue, state
 from src.config import Settings
 from src.mpv_ipc import CTL_ACTIONS, MpvClient, MpvError, MpvNotRunning
 
@@ -37,6 +37,7 @@ MAX_URL_LEN = 2048
 _URL_RE = re.compile(r"^https?://[^\s]+$")
 
 SETTINGS_KEY = web.AppKey("settings", Settings)
+BOT_KEY = web.AppKey("remote_bot", object)
 
 # Casting twice at once would have two launches fighting over the single mpv.
 _play_lock = remote_queue.play_lock
@@ -118,6 +119,22 @@ def _client(settings: Settings) -> MpvClient:
     return MpvClient(settings.mpv_socket)
 
 
+async def _sync_live_panel(request: web.Request, settings: Settings, *, start: bool) -> None:
+    bot = request.app.get(BOT_KEY)
+    chat = state.notify_chat(settings.state_file)
+    if bot is None or chat is None:
+        return
+    from src import commands
+
+    try:
+        if start:
+            await commands.start_live_panel(bot, chat, settings)
+        else:
+            await commands.sync_live_panel(bot, settings, force=True)
+    except Exception:
+        logger.exception("Remote live panel sync failed")
+
+
 async def _play(request: web.Request) -> web.Response:
     settings = request.app[SETTINGS_KEY]
     try:
@@ -137,6 +154,7 @@ async def _play(request: web.Request) -> web.Response:
         except Exception:
             logger.exception("Remote play failed")
             return _error(500, "playback failed")
+    await _sync_live_panel(request, settings, start=True)
     return web.json_response({"ok": True, "title": title})
 
 
@@ -151,6 +169,7 @@ async def _play_queue(
     except Exception:
         logger.exception("Remote queue failed")
         return _error(500, "playback failed")
+    await _sync_live_panel(request, settings, start=True)
     return web.json_response({"ok": True, "title": title, "queued": len(urls) - index})
 
 
@@ -260,6 +279,7 @@ async def _ctl(request: web.Request) -> web.Response:
     except Exception:
         logger.exception("Remote ctl failed")
         return _error(500, "control failed")
+    await _sync_live_panel(request, settings, start=False)
     return web.json_response({"ok": True, "action": action})
 
 
@@ -268,12 +288,13 @@ def enabled(settings: Settings) -> bool:
     return bool(settings.remote_play_token)
 
 
-def make_app(settings: Settings) -> web.Application:
+def make_app(settings: Settings, bot: Any = None) -> web.Application:
     app = web.Application(
         client_max_size=remote_queue.MAX_ITEMS * (MAX_URL_LEN + 16),
         middlewares=[_require_token],
     )
     app[SETTINGS_KEY] = settings
+    app[BOT_KEY] = bot
     app.router.add_post("/play", _play)
     app.router.add_get("/status", _status)
     app.router.add_post("/ctl", _ctl)
@@ -281,11 +302,11 @@ def make_app(settings: Settings) -> web.Application:
     return app
 
 
-async def start(settings: Settings) -> web.AppRunner | None:
+async def start(settings: Settings, bot: Any = None) -> web.AppRunner | None:
     """Start the remote API server when enabled; the runner (for cleanup) or None."""
     if not enabled(settings):
         return None
-    runner = web.AppRunner(make_app(settings))
+    runner = web.AppRunner(make_app(settings, bot=bot))
     await runner.setup()
     host, _, port = settings.remote_play_bind.rpartition(":")
     await web.TCPSite(runner, host or "127.0.0.1", int(port)).start()

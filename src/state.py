@@ -139,6 +139,51 @@ def notify_enabled(state_file: Path) -> bool:
     return bool(_read_doc(state_file).get("notify_enabled", True))
 
 
+def set_live_panel(
+    state_file: Path,
+    chat_id: int,
+    message_id: int,
+    *,
+    photo: bool = False,
+    poster: str = "",
+) -> None:
+    """Remember the Telegram now-playing message that mirrors mpv state."""
+    doc = _read_doc(state_file)
+    doc["live_panel"] = {
+        "chat_id": int(chat_id),
+        "message_id": int(message_id),
+        "photo": bool(photo),
+        "poster": str(poster or ""),
+    }
+    _write_doc(state_file, doc)
+
+
+def live_panel(state_file: Path) -> dict | None:
+    value = _read_doc(state_file).get("live_panel")
+    if (
+        isinstance(value, dict)
+        and isinstance(value.get("chat_id"), int)
+        and isinstance(value.get("message_id"), int)
+    ):
+        return {
+            "chat_id": value["chat_id"],
+            "message_id": value["message_id"],
+            "photo": bool(value.get("photo")),
+            "poster": str(value.get("poster") or ""),
+        }
+    return None
+
+
+def clear_live_panel(state_file: Path, *, message_id: int | None = None) -> None:
+    doc = _read_doc(state_file)
+    panel = doc.get("live_panel")
+    if message_id is not None and isinstance(panel, dict):
+        if panel.get("message_id") != message_id:
+            return
+    if doc.pop("live_panel", None) is not None:
+        _write_doc(state_file, doc)
+
+
 def set_mini_app_menu_button(state_file: Path, url: str, text: str) -> None:
     doc = _read_doc(state_file)
     doc["mini_app_menu_button"] = {"url": url, "text": text}
