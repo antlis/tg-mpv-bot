@@ -539,6 +539,27 @@ async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv, monk
     assert (await down.json())["error"] == "mpv is not running"
 
 
+async def test_status_uses_cached_playlist_scan(client, fake_mpv, monkeypatch):
+    calls = 0
+    original = playlists.discover
+
+    def spy(dirs):
+        nonlocal calls
+        calls += 1
+        return original(dirs)
+
+    monkeypatch.setattr(playlists, "discover", spy)
+
+    library = await client.get("/mini/api/library", headers=auth_headers())
+    assert library.status == 200
+    assert calls == 1
+
+    for _ in range(3):
+        resp = await client.get("/mini/api/status", headers=auth_headers())
+        assert resp.status == 200
+    assert calls == 1
+
+
 async def test_status_enriches_current_media_with_local_art(tmp_path, fake_mpv, monkeypatch):
     playlists_dir = tmp_path / "movie" / "playlists"
     playlists_dir.mkdir(parents=True)

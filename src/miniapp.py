@@ -892,6 +892,18 @@ async def _cleanup_metadata(app: web.Application) -> None:
     state.metadata_task = None
 
 
+async def _cached_playlists(
+    request: web.Request, *, refresh: bool = False
+) -> list[playlists.Playlist]:
+    state = request.app[STATE_KEY]
+    if not refresh and state.playlists is not None:
+        return state.playlists
+    settings = _settings(request)
+    pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
+    state.playlists = pls
+    return pls
+
+
 async def _api_library(request: web.Request) -> web.Response:
     settings = _settings(request)
     try:
@@ -947,7 +959,7 @@ async def _api_status(request: web.Request) -> web.Response:
         logger.exception("Mini App status failed")
         return _error(500, "status failed")
     try:
-        pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
+        pls = await _cached_playlists(request)
         media = await asyncio.to_thread(_current_media, settings, status, pls)
     except Exception:
         logger.exception("Mini App current media lookup failed")
@@ -1013,7 +1025,7 @@ async def _api_play(request: web.Request) -> web.Response:
         if not isinstance(playlist_id, str) or not playlist_id:
             return _error(400, "id must be a non-empty string")
         try:
-            pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
+            pls = await _cached_playlists(request)
         except Exception:
             logger.exception("Mini App library scan failed")
             return _error(500, "library scan failed")
@@ -1229,7 +1241,7 @@ async def _api_art(request: web.Request) -> web.StreamResponse:
                 image = _find_local_image(target)
     else:
         try:
-            pls = await asyncio.to_thread(playlists.discover, settings.playlist_dirs)
+            pls = await _cached_playlists(request)
         except Exception:
             pls = []
         playlist = next((pl for pl in pls if _playlist_id(pl.path) == token), None)
