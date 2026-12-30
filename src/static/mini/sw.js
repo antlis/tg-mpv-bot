@@ -1,9 +1,10 @@
-const CACHE = "tg-mpv-bot-shell-v1";
+const CACHE = "tg-mpv-bot-shell-v3";
 const SHELL = [
   "/mini/",
   "/mini/static/style.css",
   "/mini/static/app.js",
   "/mini/manifest.webmanifest",
+  "/mini/favicon.svg",
   "/mini/icon-192.png",
   "/mini/icon-512.png",
 ];
@@ -43,9 +44,23 @@ self.addEventListener("fetch", (event) => {
     );
     return;
   }
+  if (url.pathname.startsWith("/mini/static/")) {
+    event.respondWith(
+      fetch(request, { cache: "no-cache" })
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
   if (
-    url.pathname.startsWith("/mini/static/") ||
     url.pathname.startsWith("/mini/art/") ||
+    url.pathname === "/mini/favicon.svg" ||
     url.pathname === "/mini/icon-192.png" ||
     url.pathname === "/mini/icon-512.png"
   ) {

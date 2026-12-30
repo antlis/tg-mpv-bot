@@ -239,7 +239,7 @@ async def main() -> None:
         logger.info("yt-dlp auto-update every %d day(s)", settings.ytdlp_update_days)
 
     remote_runner = await remote.start(settings)
-    mini_runner = await miniapp.start(settings)
+    mini_runner = await miniapp.start(settings, bot=bot)
 
     logger.info("tg-mpv-bot starting (polling)...")
     try:

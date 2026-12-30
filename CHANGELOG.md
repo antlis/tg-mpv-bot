@@ -7,6 +7,10 @@ Notable changes to **tg-mpv-bot**. Format based on
 ### Added
 - **Mini App library controls**: list/grid view toggle with persisted selection, TMDB thumbnails,
   pagination, sorting and genre filtering when `TMDB_API_KEY` is configured.
+- **Mini App settings and capture**: separate settings page with persisted theme (light/dark),
+  grid columns and items per page; night-mode toggle (app theme + mpv loudness normalization);
+  screenshot and recording controls that post to the bot chat; mute state icon, history search,
+  URL playback above the tabs, category filter reset, favicon, and refreshed styling.
 - **Mini App playback and history**: accurate now-playing/status, current-media artwork with
   local/TMDB/placeholder fallback, audio/subtitle track selection, history replay/resume, URL paste
   playback and URL thumbnails.

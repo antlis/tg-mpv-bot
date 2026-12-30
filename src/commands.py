@@ -25,7 +25,7 @@ from pathlib import Path, PurePath
 from typing import Any, TypeVar
 from urllib.parse import quote
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
@@ -812,26 +812,47 @@ def _take_screenshot(client: MpvClient) -> tuple[str, str]:
     return str(path), f"📸 {title} — {pos} / {dur}"
 
 
-async def _capture_and_send(target: Message) -> None:
-    """Screenshot the current frame and reply with it to ``target``.
+def _reply_kwargs(reply_to: int | None) -> dict[str, Any]:
+    return {"reply_to_message_id": reply_to} if reply_to else {}
 
-    Shared by ``/shot`` and the panel's 📸 button; failures reply in chat
-    with the same wording the command has always used.
+
+async def _send_chat_message(
+    bot: Bot, chat_id: int, text: str, reply_to: int | None = None
+) -> Message:
+    return await bot.send_message(chat_id, text, **_reply_kwargs(reply_to))
+
+
+async def send_screenshot(
+    bot: Bot, chat_id: int, *, reply_to: int | None = None
+) -> str | None:
+    """Screenshot the current frame and send it to a Telegram chat.
+
+    Shared by ``/shot``, the panel's 📸 button and the Mini App control.
+    Returns the error text when capture failed, or ``None`` on success.
     """
     res, err = await _ipc(_take_screenshot)
     if err:
-        await target.reply(err)
-        return
+        await _send_chat_message(bot, chat_id, err, reply_to)
+        return err
     path, caption = res
     shot = Path(path)
     if not shot.is_file() or shot.stat().st_size == 0:
         shot.unlink(missing_ok=True)
-        await target.reply("❌ mpv produced no screenshot (is video playing?)")
-        return
+        err = "❌ mpv produced no screenshot (is video playing?)"
+        await _send_chat_message(bot, chat_id, err, reply_to)
+        return err
     try:
-        await target.reply_photo(FSInputFile(path), caption=caption)
+        await bot.send_photo(
+            chat_id, FSInputFile(path), caption=caption, **_reply_kwargs(reply_to)
+        )
     finally:
         shot.unlink(missing_ok=True)
+    return None
+
+
+async def _capture_and_send(target: Message) -> None:
+    """Screenshot the current frame and reply with it to ``target``."""
+    await send_screenshot(target.bot, target.chat.id, reply_to=target.message_id)
 
 
 @router.message(Command("shot", "screenshot"))
@@ -864,28 +885,35 @@ def _record_source(client: MpvClient) -> dict | None:
     }
 
 
-async def _toggle_record(
-    message: Message, secs: int = recorder.RECORD_MAX, start_secs: int | None = None
-) -> None:
-    """Start a recording of the current media, or stop & send the running one."""
+async def toggle_recording(
+    bot: Bot,
+    chat_id: int,
+    secs: int = recorder.RECORD_MAX,
+    start_secs: int | None = None,
+    *,
+    reply_to: int | None = None,
+) -> tuple[bool, str | None]:
+    """Start or stop recording the current media; returns ``(recording, error)``."""
     global _recording
     if _recording is not None:  # toggle off
         _recording["stop"].set()
-        await message.reply("⏹ Stopping & sending the recording…")
-        return
+        await _send_chat_message(bot, chat_id, "⏹ Stopping & sending the recording…", reply_to)
+        return False, None
     info, err = await _ipc(_record_source)
     if err:
-        await message.reply(err)
-        return
+        await _send_chat_message(bot, chat_id, err, reply_to)
+        return _recording is not None, err
     if not info:
-        await message.reply("⏹ Nothing is playing to record.")
-        return
+        err = "⏹ Nothing is playing to record."
+        await _send_chat_message(bot, chat_id, err, reply_to)
+        return False, err
     is_http = str(info["src"]).startswith("http")
     not_downloaded_yet = False
     if start_secs is not None and not is_http:
         if info["dur"] and info["dur"] > 0 and start_secs >= info["dur"]:
-            await message.reply("❌ Start time is beyond the end of the track.")
-            return
+            err = "❌ Start time is beyond the end of the track."
+            await _send_chat_message(bot, chat_id, err, reply_to)
+            return False, err
         not_downloaded_yet = start_secs > info["pos"] + 5
     ext = "mp4" if info["video"] else "ogg"
     out = str(Path(tempfile.gettempdir()) / f"tg-mpv-rec-{uuid.uuid4().hex}.{ext}")
@@ -897,8 +925,9 @@ async def _toggle_record(
     try:
         proc = await recorder.spawn(args, errlog)
     except Exception as exc:  # noqa: BLE001 — surface any spawn failure to the user
-        await message.reply(f"❌ couldn't start recording: {exc}")
-        return
+        err = f"❌ couldn't start recording: {exc}"
+        await _send_chat_message(bot, chat_id, err, reply_to)
+        return False, err
     kind = "video" if info["video"] else "audio"
     if start_secs is not None and not is_http:
         range_note = f"\n⏱ {_fmt_time(start_secs)} → {_fmt_time(start_secs + secs)}"
@@ -908,9 +937,12 @@ async def _toggle_record(
         range_note = f"\n(start offset ignored for live streams — recording {_fmt_time(secs)} from now)"
     else:
         range_note = ""
-    status = await message.reply(
+    status = await _send_chat_message(
+        bot,
+        chat_id,
         f"🔴 Recording {kind}: {html.escape(str(info['name'])[:60])}…{range_note}\n"
-        "Send /record again (or tap ⏺ Stop) to finish."
+        "Send /record again (or tap ⏺ Stop) to finish.",
+        reply_to,
     )
     _recording = {
         "proc": proc,
@@ -920,11 +952,21 @@ async def _toggle_record(
         "name": str(info["name"]),
         "stop": asyncio.Event(),
         "status": status,
-        "bot": message.bot,
-        "chat_id": message.chat.id,
+        "bot": bot,
+        "chat_id": chat_id,
         "start": time.time(),
     }
     asyncio.ensure_future(_record_watch())
+    return True, None
+
+
+async def _toggle_record(
+    message: Message, secs: int = recorder.RECORD_MAX, start_secs: int | None = None
+) -> None:
+    """Start a recording of the current media, or stop & send the running one."""
+    await toggle_recording(
+        message.bot, message.chat.id, secs, start_secs, reply_to=message.message_id
+    )
 
 
 async def _record_watch() -> None:

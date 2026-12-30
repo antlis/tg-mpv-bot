@@ -42,10 +42,12 @@ _PUBLIC_PATHS = {
     "/mini/api/session",
     "/mini/manifest.webmanifest",
     "/mini/sw.js",
+    "/mini/favicon.svg",
     "/mini/icon-192.png",
     "/mini/icon-512.png",
 }
 SETTINGS_KEY = web.AppKey("settings", Settings)
+BOT_KEY = web.AppKey("miniapp_bot", object)
 _ART_PLACEHOLDER = Path(__file__).resolve().parent.parent / "assets" / "radio-placeholder.png"
 _IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".avif")
 
@@ -351,6 +353,7 @@ _AUTH_HTML = """<!doctype html>
   <title>tg-mpv-bot</title>
   <meta name="theme-color" content="#0f1115">
   <link rel="manifest" href="/mini/manifest.webmanifest">
+  <link rel="icon" href="/mini/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/mini/icon-192.png">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
@@ -631,6 +634,16 @@ async def _service_worker(_request: web.Request) -> web.Response:
             "Cache-Control": "no-cache",
             "Service-Worker-Allowed": "/mini/",
         },
+    )
+
+
+async def _favicon(_request: web.Request) -> web.StreamResponse:
+    path = STATIC_DIR / "favicon.svg"
+    if not path.is_file():
+        return _error(404, "Mini App favicon not found")
+    return web.FileResponse(
+        path,
+        headers={"Cache-Control": "public, max-age=86400"},
     )
 
 
@@ -938,8 +951,25 @@ async def _api_status(request: web.Request) -> web.Response:
         pass
     except Exception:
         logger.debug("Mini App track lookup failed", exc_info=True)
+    night = False
+    try:
+        night = bool(await asyncio.to_thread(remote._client(settings).night_enabled))
+    except (MpvNotRunning, MpvError, AttributeError):
+        pass
+    except Exception:
+        logger.debug("Mini App night mode lookup failed", exc_info=True)
+    from src import commands
+
     payload = {k: v for k, v in status.items() if k != "path"}
-    payload.update({"media": media, "tracks": tracks, "epoch": player.playback_epoch()})
+    payload.update(
+        {
+            "media": media,
+            "tracks": tracks,
+            "night": night,
+            "recording": commands._is_recording(),
+            "epoch": player.playback_epoch(),
+        }
+    )
     return web.json_response({"ok": True, **payload})
 
 
@@ -1035,6 +1065,28 @@ async def _api_ctl(request: web.Request) -> web.Response:
         body = await request.json()
     except ValueError:
         return _error(400, "expected a JSON object")
+    action = body.get("action") if isinstance(body, dict) else None
+    if action in ("snap", "record"):
+        bot = request.app.get(BOT_KEY)
+        if bot is None:
+            return _error(503, "bot unavailable")
+        user = request[MINI_USER_KEY]
+        from src import commands
+
+        try:
+            if action == "snap":
+                err = await commands.send_screenshot(bot, user.id)
+                recording = None
+            else:
+                recording, err = await commands.toggle_recording(bot, user.id)
+        except Exception:
+            logger.exception("Mini App %s failed", action)
+            return _error(500, "capture failed")
+        if err:
+            return _error(503, err)
+        return web.json_response(
+            {"ok": True, "action": action, "recording": recording}
+        )
     try:
         action, position = remote.parse_ctl_request(body)
     except ValueError as exc:
@@ -1156,6 +1208,7 @@ def add_routes(app: web.Application) -> None:
     app.router.add_get("/mini/auth", _auth_page)
     app.router.add_get("/mini/manifest.webmanifest", _manifest)
     app.router.add_get("/mini/sw.js", _service_worker)
+    app.router.add_get("/mini/favicon.svg", _favicon)
     app.router.add_get("/mini/icon-192.png", _pwa_icon)
     app.router.add_get("/mini/icon-512.png", _pwa_icon)
     app.router.add_post("/mini/api/session", _api_session)
@@ -1176,19 +1229,20 @@ def enabled(settings: Settings) -> bool:
     return is_mini_app_url(settings.mini_app_url)
 
 
-def make_app(settings: Settings) -> web.Application:
+def make_app(settings: Settings, bot: Any = None) -> web.Application:
     app = web.Application(middlewares=[auth_middleware])
     app[SETTINGS_KEY] = settings
+    app[BOT_KEY] = bot
     if enabled(settings):
         add_routes(app)
     return app
 
 
-async def start(settings: Settings) -> web.AppRunner | None:
+async def start(settings: Settings, bot: Any = None) -> web.AppRunner | None:
     """Start the private Mini App listener when configured; runner or None."""
     if not enabled(settings):
         return None
-    runner = web.AppRunner(make_app(settings))
+    runner = web.AppRunner(make_app(settings, bot=bot))
     await runner.setup()
     host, _, port = settings.mini_app_bind.rpartition(":")
     await web.TCPSite(runner, host or "127.0.0.1", int(port)).start()

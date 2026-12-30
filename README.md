@@ -521,10 +521,13 @@ service worker caches only static shell assets and leaves `/mini/api/` and `/min
 network so Telegram `initData` and Login Widget sessions keep working.
 
 The UI shows accurate now-playing status, current-media artwork (local/TMDB/placeholder fallback),
-transport/volume/seek/stop controls, audio/subtitle track selection when mpv exposes tracks, a
-searchable, category-filtered playlist browser with list/grid views, pagination, sorting and genre
-filtering, a history browser with replay/resume, and URL paste playback. `POST /mini/api/play`
-launches through the normal `player.play` / `player.play_url` paths.
+transport/volume/seek/stop controls, mute state, screenshot and recording controls (posted to the
+bot chat), a night-mode toggle that switches the app theme and mpv's loudness normalization,
+audio/subtitle track selection when mpv exposes tracks, a searchable, category-filtered playlist
+browser with list/grid views, pagination, sorting and genre filtering, a separate settings page
+(theme, grid columns, items per page), a searchable history browser with replay/resume, and URL
+paste playback. `POST /mini/api/play` launches through the normal `player.play` /
+`player.play_url` paths.
 
 Without `MINI_APP_URL`, `/mini` explains how to configure it and no menu button is registered.
 

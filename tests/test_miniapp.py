@@ -304,6 +304,10 @@ async def test_pwa_assets_are_served_and_linked(client):
         assert resp.status == 200
         assert resp.content_type == "image/png"
 
+    favicon = await client.get("/mini/favicon.svg")
+    assert favicon.status == 200
+    assert favicon.content_type == "image/svg+xml"
+
     page = await client.get("/mini/")
     assert page.status == 200
     assert 'rel="manifest"' in await page.text()
@@ -748,6 +752,13 @@ async def test_ctl_runs_shared_actions(client, fake_mpv):
     assert resp.status == 200
     assert fake_mpv.calls == [("seek_absolute", (42.5,))]
 
+    fake_mpv.calls.clear()
+    resp = await client.post(
+        "/mini/api/ctl", json={"action": "night"}, headers=auth_headers()
+    )
+    assert resp.status == 200
+    assert fake_mpv.calls == [("toggle_night", ())]
+
     before = list(fake_mpv.calls)
     bad = await client.post(
         "/mini/api/ctl", json={"action": "explode"}, headers=auth_headers()
@@ -755,6 +766,50 @@ async def test_ctl_runs_shared_actions(client, fake_mpv):
     assert bad.status == 400
     assert "toggle" in (await bad.json())["error"]
     assert fake_mpv.calls == before
+
+
+async def test_ctl_capture_and_record_use_bot(tmp_path, monkeypatch):
+    settings = Settings(
+        bot_token=TOKEN,
+        allowed_users=[42],
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[],
+        state_file=tmp_path / "state.json",
+    )
+    fake_bot = object()
+    calls = []
+
+    async def fake_shot(bot, chat_id):
+        calls.append(("snap", bot, chat_id))
+        return None
+
+    async def fake_record(bot, chat_id):
+        calls.append(("record", bot, chat_id))
+        return True, None
+
+    monkeypatch.setattr(commands, "send_screenshot", fake_shot)
+    monkeypatch.setattr(commands, "toggle_recording", fake_record)
+    async with TestClient(TestServer(miniapp.make_app(settings, bot=fake_bot))) as client:
+        snap = await client.post(
+            "/mini/api/ctl", json={"action": "snap"}, headers=auth_headers()
+        )
+        assert snap.status == 200
+        assert (await snap.json())["action"] == "snap"
+
+        record = await client.post(
+            "/mini/api/ctl", json={"action": "record"}, headers=auth_headers()
+        )
+        assert record.status == 200
+        assert (await record.json())["recording"] is True
+
+    assert calls == [("snap", fake_bot, 42), ("record", fake_bot, 42)]
+
+
+async def test_ctl_capture_requires_bot(client):
+    resp = await client.post(
+        "/mini/api/ctl", json={"action": "snap"}, headers=auth_headers()
+    )
+    assert resp.status == 503
 
 
 async def test_ctl_maps_mpv_errors(client, fake_mpv):

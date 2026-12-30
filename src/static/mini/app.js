@@ -6,7 +6,13 @@
   const $ = (id) => document.getElementById(id);
 
   const VIEW_KEY = "tg-mpv-bot:view";
-  const PAGE_SIZE = 24;
+  const GRID_COLS_KEY = "tg-mpv-bot:grid-cols";
+  const PAGE_SIZE_KEY = "tg-mpv-bot:page-size";
+  const THEME_KEY = "tg-mpv-bot:theme";
+  const DEFAULT_PAGE_SIZE = 24;
+  const DEFAULT_GRID_COLS = 2;
+  const PAGE_SIZE_OPTIONS = [8, 12, 24, 48, 96];
+  const GRID_COL_OPTIONS = [2, 3, 4];
   const METADATA_POLL_MS = 5000;
 
   const app = $("app");
@@ -43,12 +49,23 @@
   const subTrackEl = $("sub-track");
   const urlInput = $("url-input");
   const urlPlayBtn = $("url-play");
+  const historySearch = $("history-search");
   const historyList = $("history-list");
   const historyEmpty = $("history-empty");
   const tabLibrary = $("tab-library");
   const tabHistory = $("tab-history");
   const panelLibrary = $("panel-library");
   const panelHistory = $("panel-history");
+  const mainView = $("main-view");
+  const settingsBtn = $("settings-btn");
+  const settingsView = $("settings-view");
+  const settingsBack = $("settings-back");
+  const themeSelect = $("theme-select");
+  const gridColsEl = $("grid-cols");
+  const pageSizeEl = $("page-size");
+  const muteBtn = $("mute-btn");
+  const recordBtn = $("record-btn");
+  const nightBtn = $("night-btn");
   const PLACEHOLDER_ART = "/mini/art/placeholder";
 
   let playlists = [];
@@ -57,12 +74,16 @@
   let activeGenre = "";
   let sortOrder = "name-asc";
   let viewMode = readViewMode();
+  let gridCols = readNumberSetting(GRID_COLS_KEY, DEFAULT_GRID_COLS, GRID_COL_OPTIONS);
+  let pageSize = readNumberSetting(PAGE_SIZE_KEY, DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS);
+  let theme = readTheme();
   let currentPage = 1;
   let metadataWarming = false;
   let metadataTimer = null;
   let metadataInFlight = false;
   let statusData = null;
   let statusInFlight = false;
+  let statusQueued = false;
   let seekDragging = false;
   let toastTimer = null;
   let pendingPlayback = null;
@@ -85,8 +106,74 @@
     }
   }
 
+  function readNumberSetting(key, fallback, allowed) {
+    try {
+      const value = Number(window.localStorage.getItem(key));
+      return allowed.includes(value) ? value : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function saveNumberSetting(key, value) {
+    try {
+      window.localStorage.setItem(key, String(value));
+    } catch (_) {
+      // Private/embedded WebViews may disable storage; the setting still applies for this session.
+    }
+  }
+
+  function readTheme() {
+    const current = document.documentElement.dataset.theme;
+    if (current === "light" || current === "dark") return current;
+    try {
+      const saved = window.localStorage.getItem(THEME_KEY);
+      if (saved === "light" || saved === "dark") return saved;
+    } catch (_) {
+      // fall through to the system preference
+    }
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  }
+
+  function applyTheme(next, persist = false) {
+    theme = next === "dark" ? "dark" : "light";
+    document.documentElement.dataset.theme = theme;
+    if (persist) {
+      try {
+        window.localStorage.setItem(THEME_KEY, theme);
+      } catch (_) {
+        // Private/embedded WebViews may disable storage.
+      }
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#0f1115" : "#f4f6fb");
+    if (themeSelect) themeSelect.value = theme;
+    if (nightBtn) {
+      nightBtn.textContent = theme === "dark" ? "☀ Day" : "🌙 Night";
+      nightBtn.classList.toggle("active", theme === "dark");
+      nightBtn.setAttribute("aria-pressed", String(theme === "dark"));
+    }
+  }
+
+  function syncSettingsControls() {
+    if (themeSelect) themeSelect.value = theme;
+    if (gridColsEl) gridColsEl.value = String(gridCols);
+    if (pageSizeEl) pageSizeEl.value = String(pageSize);
+  }
+
+  function showSettings(open) {
+    if (!mainView || !settingsView) return;
+    mainView.hidden = open;
+    settingsView.hidden = !open;
+    if (settingsBtn) settingsBtn.setAttribute("aria-expanded", String(open));
+    if (open) window.scrollTo(0, 0);
+  }
+
   function applyViewMode() {
     listEl.classList.toggle("grid", viewMode === "grid");
+    listEl.style.setProperty("--grid-cols", String(gridCols));
     [viewListBtn, viewGridBtn].forEach((button) => {
       const active = button === (viewMode === "grid" ? viewGridBtn : viewListBtn);
       button.classList.toggle("active", active);
@@ -206,6 +293,11 @@
       nowStatus.textContent = "Loading";
       nowStatus.classList.add("idle");
       toggleBtn.textContent = "⏸";
+      if (muteBtn) muteBtn.textContent = "🔇 Mute";
+      if (recordBtn) {
+        recordBtn.textContent = "⏺ Rec";
+        recordBtn.classList.remove("active");
+      }
       nowPosition.textContent = "0:00";
       nowDuration.textContent = "0:00";
       if (!seekDragging) seekEl.value = "0";
@@ -226,6 +318,11 @@
       nowStatus.textContent = "Idle";
       nowStatus.classList.add("idle");
       toggleBtn.textContent = "▶";
+      if (muteBtn) muteBtn.textContent = "🔇 Mute";
+      if (recordBtn) {
+        recordBtn.textContent = "⏺ Rec";
+        recordBtn.classList.remove("active");
+      }
       nowPosition.textContent = "0:00";
       nowDuration.textContent = "0:00";
       if (!seekDragging) seekEl.value = "0";
@@ -239,6 +336,7 @@
     nowTitle.textContent = title;
     const parts = [];
     if (data.paused) parts.push("Paused");
+    if (data.mute) parts.push("Muted");
     if (data.volume !== null && data.volume !== undefined) {
       parts.push(`Vol ${Math.round(Number(data.volume))}%`);
     }
@@ -247,6 +345,12 @@
     nowStatus.textContent = data.paused ? "Paused" : "Playing";
     nowStatus.classList.toggle("idle", Boolean(data.paused));
     toggleBtn.textContent = data.paused ? "▶" : "⏸";
+    if (muteBtn) muteBtn.textContent = data.mute ? "🔊 Unmute" : "🔇 Mute";
+    if (recordBtn) {
+      const recording = Boolean(data.recording);
+      recordBtn.textContent = recording ? "⏹ Stop" : "⏺ Rec";
+      recordBtn.classList.toggle("active", recording);
+    }
     setThumb(data.media && data.media.poster ? data.media.poster : PLACEHOLDER_ART);
     renderTracks(data.tracks);
 
@@ -301,7 +405,10 @@
   }
 
   async function refreshStatus() {
-    if (statusInFlight) return;
+    if (statusInFlight) {
+      statusQueued = true;
+      return;
+    }
     statusInFlight = true;
     try {
       const data = await api("api/status");
@@ -327,22 +434,50 @@
     } finally {
       statusInFlight = false;
       renderStatus();
+      if (statusQueued) {
+        statusQueued = false;
+        refreshStatus();
+      }
     }
   }
 
   async function ctl(action, extra = {}, announce = true) {
     try {
-      await api("api/ctl", {
+      const data = await api("api/ctl", {
         method: "POST",
         body: JSON.stringify(Object.assign({ action }, extra)),
       });
-      if (announce) toast(actionLabel(action));
+      if (action === "toggle" && statusData) {
+        statusData = { ...statusData, paused: !Boolean(statusData.paused) };
+        renderStatus();
+      }
+      if (action === "mute" && statusData) {
+        statusData = { ...statusData, mute: !Boolean(statusData.mute) };
+        renderStatus();
+      }
+      if (action === "record" && statusData && typeof data.recording === "boolean") {
+        statusData = { ...statusData, recording: data.recording };
+        renderStatus();
+      }
+      if (announce) {
+        if (action === "snap") toast("📸 Screenshot sent");
+        else if (action === "record") {
+          toast(data.recording ? "⏺ Recording started" : "⏹ Recording stopped");
+        } else toast(actionLabel(action));
+      }
       window.setTimeout(refreshStatus, 180);
       return true;
     } catch (err) {
       toast(err.message || "Control failed", true);
       return false;
     }
+  }
+
+  async function toggleNightMode() {
+    const next = theme === "dark" ? "light" : "dark";
+    applyTheme(next, true);
+    const ok = await ctl("night", {}, false);
+    if (ok) toast(next === "dark" ? "🌙 Night mode" : "☀ Day mode");
   }
 
   function actionLabel(action) {
@@ -355,6 +490,9 @@
       volup: "Volume up",
       voldown: "Volume down",
       mute: "Mute toggled",
+      snap: "Screenshot sent",
+      record: "Recording toggled",
+      night: "Night mode toggled",
       stop: "Stopped",
     };
     return labels[action] || action;
@@ -405,9 +543,19 @@
       console.warn("history failed:", err.message);
       historyItems = [];
     }
+    renderHistory();
+  }
+
+  function renderHistory() {
+    const query = historySearch ? historySearch.value.trim().toLowerCase() : "";
+    const items = historyItems.filter((item) => {
+      if (!query) return true;
+      return [item.name, item.url, item.kind].join(" ").toLowerCase().includes(query);
+    });
     historyList.replaceChildren();
-    historyEmpty.hidden = historyItems.length > 0;
-    historyItems.forEach((item) => {
+    historyEmpty.hidden = items.length > 0;
+    historyEmpty.textContent = query ? "No history matches." : "No history yet.";
+    items.forEach((item) => {
       const row = document.createElement("div");
       row.className = "history-item";
       const play = document.createElement("button");
@@ -469,8 +617,11 @@
       button.textContent = `${category} (${categoryCount(category)})`;
       button.addEventListener("click", () => {
         activeCategory = category;
+        searchInput.value = "";
+        activeGenre = "";
         currentPage = 1;
         renderCategories();
+        renderGenres();
         renderLibrary();
       });
       categoriesEl.appendChild(button);
@@ -657,10 +808,10 @@
 
   function renderLibrary() {
     const filtered = filteredItems();
-    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
     currentPage = Math.max(1, Math.min(currentPage, totalPages));
-    const start = (currentPage - 1) * PAGE_SIZE;
-    const pageItems = filtered.slice(start, start + PAGE_SIZE);
+    const start = (currentPage - 1) * pageSize;
+    const pageItems = filtered.slice(start, start + pageSize);
 
     listEl.replaceChildren();
     countEl.textContent = `${filtered.length} of ${playlists.length}`;
@@ -748,9 +899,48 @@
   }
 
   function bindEvents() {
+    window.addEventListener("focus", refreshStatus);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refreshStatus();
+    });
     document.querySelectorAll("[data-ctl]").forEach((button) => {
       button.addEventListener("click", () => ctl(button.dataset.ctl));
     });
+    if (settingsBtn) {
+      settingsBtn.addEventListener("click", () => showSettings(true));
+    }
+    if (settingsBack) {
+      settingsBack.addEventListener("click", () => showSettings(false));
+    }
+    if (themeSelect) {
+      themeSelect.addEventListener("change", () => {
+        applyTheme(themeSelect.value, true);
+      });
+    }
+    if (gridColsEl) {
+      gridColsEl.addEventListener("change", () => {
+        const value = Number(gridColsEl.value);
+        gridCols = GRID_COL_OPTIONS.includes(value) ? value : DEFAULT_GRID_COLS;
+        saveNumberSetting(GRID_COLS_KEY, gridCols);
+        applyViewMode();
+        renderLibrary();
+      });
+    }
+    if (pageSizeEl) {
+      pageSizeEl.addEventListener("change", () => {
+        const value = Number(pageSizeEl.value);
+        pageSize = PAGE_SIZE_OPTIONS.includes(value) ? value : DEFAULT_PAGE_SIZE;
+        saveNumberSetting(PAGE_SIZE_KEY, pageSize);
+        currentPage = 1;
+        renderLibrary();
+      });
+    }
+    if (historySearch) {
+      historySearch.addEventListener("input", renderHistory);
+    }
+    if (nightBtn) {
+      nightBtn.addEventListener("click", toggleNightMode);
+    }
 
     searchInput.addEventListener("input", () => {
       currentPage = 1;
@@ -838,14 +1028,14 @@
       if (tg.expand) tg.expand();
     }
     app.hidden = false;
+    applyTheme(theme);
+    syncSettingsControls();
     bindEvents();
     applyViewMode();
     setControlsEnabled(false);
 
     try {
-      const me = await api("api/me");
-      const user = me.user || {};
-      $("user-name").textContent = user.first_name || user.username || "";
+      await api("api/me");
       await loadLibrary();
       await refreshHistory();
       await refreshStatus();

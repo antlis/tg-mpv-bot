@@ -345,16 +345,19 @@ class MpvClient:
         self.set_property("chapter", index0)
         self.show_text(self._safe_get("chapter-metadata/title") or f"Chapter {index0 + 1}")
 
+    def night_enabled(self) -> bool:
+        filters = self._safe_get("af") or []
+        return any(
+            isinstance(f, dict) and f.get("label") == "night" for f in filters
+        )
+
     def toggle_night(self) -> bool:
         """Toggle loudness normalization (night mode); True = now on.
 
         Adds/removes a labelled ``loudnorm`` audio filter: quiet dialogue up,
         explosions down — so late-night viewing doesn't wake the house.
         """
-        filters = self._safe_get("af") or []
-        is_on = any(
-            isinstance(f, dict) and f.get("label") == "night" for f in filters
-        )
+        is_on = self.night_enabled()
         if is_on:
             self.command("af", "remove", "@night")
             self.show_text("Night mode: off")
@@ -403,6 +406,7 @@ CTL_ACTIONS: dict[str, Callable[[MpvClient], Any]] = {
     "p75": lambda c: c.seek_percent(75),
     "shuffle": lambda c: c.shuffle(),
     "loop": lambda c: c.toggle_loop(),
+    "night": lambda c: c.toggle_night(),
     "stop": lambda c: c.quit(),
     "refresh": lambda c: None,
 }

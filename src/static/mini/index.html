@@ -5,21 +5,33 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>tg-mpv-bot</title>
   <meta name="theme-color" content="#0f1115">
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem("tg-mpv-bot:theme");
+        const theme = saved === "light" || saved === "dark"
+          ? saved
+          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.dataset.theme = theme;
+      } catch (_) {
+        document.documentElement.dataset.theme = "light";
+      }
+    })();
+  </script>
   <link rel="manifest" href="/mini/manifest.webmanifest">
+  <link rel="icon" href="/mini/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/mini/icon-192.png">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="stylesheet" href="static/style.css">
 </head>
 <body>
   <main id="app" hidden>
-    <header class="topbar">
-      <div>
-        <div class="eyebrow">tg-mpv-bot</div>
-        <h1>Library &amp; remote</h1>
-      </div>
-      <div id="user-name" class="user"></div>
-    </header>
-
+    <div id="main-view">
+    <div class="page-tools">
+      <button type="button" id="settings-btn" class="icon-btn"
+              aria-label="Settings" aria-expanded="false"
+              aria-controls="settings-view" title="Settings">⚙</button>
+    </div>
     <section class="card player-card" aria-label="Now playing">
       <div class="now-head">
         <img id="now-thumb" class="now-thumb" src="/mini/art/placeholder" alt="">
@@ -48,8 +60,13 @@
       <div class="controls secondary">
         <button type="button" data-ctl="volup">🔊 +</button>
         <button type="button" data-ctl="voldown">🔉 −</button>
-        <button type="button" data-ctl="mute">🔇 Mute</button>
+        <button type="button" id="mute-btn" data-ctl="mute">🔇 Mute</button>
         <button type="button" data-ctl="stop" class="danger">⏹ Stop</button>
+      </div>
+      <div class="controls capture">
+        <button type="button" id="shot-btn" data-ctl="snap">📸 Screenshot</button>
+        <button type="button" id="record-btn" data-ctl="record">⏺ Record</button>
+        <button type="button" id="night-btn" aria-pressed="false">🌙 Night</button>
       </div>
       <div id="tracks" class="tracks" hidden>
         <label id="audio-track-label" hidden>Audio
@@ -58,6 +75,15 @@
         <label id="sub-track-label" hidden>Subtitles
           <select id="sub-track" aria-label="Subtitle track"></select>
         </label>
+      </div>
+    </section>
+
+    <section class="card link-card" aria-label="Play a link">
+      <h2 class="section-title">Play a link</h2>
+      <div class="url-row">
+        <input id="url-input" type="url" inputmode="url" placeholder="https://…"
+               autocomplete="off" aria-label="Video or audio URL">
+        <button type="button" id="url-play" class="accent">Play</button>
       </div>
     </section>
 
@@ -109,16 +135,44 @@
     </section>
 
     <section id="panel-history" class="tab-panel" role="tabpanel" aria-labelledby="tab-history" hidden>
-      <section class="card" aria-label="Play a link or history">
-        <h2 class="section-title">Play a link</h2>
-        <div class="url-row">
-          <input id="url-input" type="url" inputmode="url" placeholder="https://…"
-                 autocomplete="off" aria-label="Video or audio URL">
-          <button type="button" id="url-play" class="accent">Play</button>
-        </div>
+      <section class="card" aria-label="History">
         <h2 class="section-title">History</h2>
+        <input id="history-search" type="search" placeholder="Search history…"
+               autocomplete="off" aria-label="Search history">
         <div id="history-list" class="history-list"></div>
         <div id="history-empty" class="empty" hidden>No history yet.</div>
+      </section>
+    </section>
+    </div>
+
+    <section id="settings-view" class="settings-view" hidden aria-label="Settings">
+      <div class="settings-head">
+        <button type="button" id="settings-back" class="back-btn">← Back</button>
+        <h2>Settings</h2>
+      </div>
+      <section class="card settings-card" aria-label="Display settings">
+        <label>Theme
+          <select id="theme-select" aria-label="Theme">
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
+        <label>Grid columns
+          <select id="grid-cols" aria-label="Grid columns">
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+          </select>
+        </label>
+        <label>Items per page
+          <select id="page-size" aria-label="Items per page">
+            <option value="8">8</option>
+            <option value="12">12</option>
+            <option value="24">24</option>
+            <option value="48">48</option>
+            <option value="96">96</option>
+          </select>
+        </label>
       </section>
     </section>
 
