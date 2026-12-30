@@ -71,6 +71,7 @@ def _build_menu() -> list[BotCommand]:
         BotCommand(command="sleep", description="Stop playback after N minutes"),
         BotCommand(command="random", description="Play a random playlist"),
         BotCommand(command="night", description="Toggle loudness normalization"),
+        BotCommand(command="video_night", description="Toggle warm/dim video night mode"),
         BotCommand(command="audio", description="Switch audio track"),
         BotCommand(command="sub", description="Cycle subtitles or fetch by language (/sub en)"),
         BotCommand(command="sub_toggle", description="Show/hide subtitles"),

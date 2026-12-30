@@ -17,14 +17,27 @@ socket](https://mpv.io/manual/stable/#json-ipc) directly from Python.
 - 📨 **Send a file** — forward any video/audio from Telegram, it plays on the TV
 - 📥 **Upload what's playing** — the panel's 📥 button sends the current library file (or downloads the stream with a live progress bar first) to the chat; needs `API_SERVER_URL` for anything over 50 MB
 - 🎛 **Now-playing panel** — rides on every "▶ Playing" message: transport,
-  seek-to-%, volume, mute, tracks, 📸 shot, ⏺ clip, 📥 upload, 🗑 close
+  seek-to-%, volume, mute, tracks, 📸 shot, ⏺ clip, 📥 upload, 🗑 close; the
+  panel is kept live-synced with Telegram, Mini App, PWA and remote API controls
+- 📱 **Telegram Mini App & PWA** — `/mini` (`/app`) opens a full mobile library
+  browser and remote inside Telegram, or open it in a browser and install it as
+  a PWA; it includes transport/seek/volume/mute controls, audio/subtitle tracks,
+  screenshot and recording capture posted to chat, video night mode, searchable
+  library/history, URL playback, and a settings page for theme, grid columns and
+  items per page
+- 🌙 **Audio & video night modes** — `/night` evens out audio loudness (quiet
+  dialogue ↑, explosions ↓); `/video_night` applies a warm, dimmed video filter
+  (also available as the Mini App Day/Night button)
 - 📜 **Episode picker**, ▶ **continue watching**, 📸 **frame screenshots**
 - 🕘 **Watch history** (`/history`) — last 20 items, paginated; tap to replay, copy URL, or delete
+- 📱 **Browser & PWA access** — `/mini` also offers an "Open in browser" link
+  (short-lived token or Telegram Login Widget sign-in), and the Mini App can be
+  installed from a browser as a PWA
 - ▶️ **Continue Watching / Next up** — per-file watch state (SQLite) remembers progress, marks finished episodes watched, resumes playlists at the right episode/position, and adds a `✅ Watched` / `↩ Unwatched` toggle to the panel
 - 💬 **Subtitles** — stream captions are fetched automatically; for local movies/shows, `/sub <lang>` downloads an OpenSubtitles track and the panel's `−0.5s` / `+0.5s` buttons (or `/subdelay`) fix sync
 - ⏺ **Record** the current video (→ H.264 mp4) or radio (→ voice message) and get it in chat
 - 📺 **Live TV (IPTV)** — `/iptv <name>` searches 50 000+ channels from the [iptv-org](https://github.com/iptv-org/iptv) public catalogue and streams them live via mpv; channel logo sent as a photo card
-- 🌐 **Remote play API** (opt-in) — `POST /play` with a link, `GET /status` and `POST /ctl` to drive playback, all behind a bearer token: send a link or pause the TV from a script, a phone shortcut or any other app, no Telegram needed
+- 🌐 **Remote play API** (opt-in) — `POST /play` with a link, `GET /status` and `POST /ctl` to drive playback, all behind a bearer token: send a link or pause the TV from a script, a phone shortcut or any other app, no Telegram needed; playback started or changed there updates the live now-playing panel in Telegram
 - 🪝 **Hooks** instead of WM assumptions — `i3-msg`/`swaymsg`/`notify-send`, your call
 
 ![Telegram controls mpv on a TV, browsing the local library, playing live TV, radio and YouTube, and capturing a screenshot](docs/tg-mpv-bot.gif)
@@ -61,7 +74,7 @@ the bot makes only outbound connections (unless you opt in to the
 | Command | Description |
 |---------|-------------|
 | `/library` | Browse playlists with inline buttons (by category), or tap 🔍 Search and reply with a title. Local watch state adds up to 3 Continue Watching / Next up rows at the top |
-| `/mini` (`/app`) | Open the Telegram Mini App — mobile library browser + remote control (requires `MINI_APP_URL`) |
+| `/mini` (`/app`) | Open the Telegram Mini App — mobile library browser + remote control (requires `MINI_APP_URL`); offers a WebApp button and an "Open in browser" link for browser/PWA use |
 | `/play <query>` | Search & play by name or number |
 | `/mpv <query>` | Alias for `/play` |
 | `/search [category] <text>` | List all matching playlists as play buttons (e.g. `/search tutorials docker`) |
@@ -73,7 +86,7 @@ the bot makes only outbound connections (unless you opt in to the
 | `/radio [search]` | Internet radio — 165 in-game GTA stations grouped per game (GTA 1 → GTA 6) with artwork, or the presets (full SomaFM catalog, Radio Record, FIP, KEXP, …; yours via `RADIO_STATIONS`), or search ~50k stations on [radio-browser.info](https://www.radio-browser.info) |
 | `/iptv [search]` | Live TV — search 50 000+ channels from the [iptv-org](https://github.com/iptv-org/iptv) public catalogue and stream live; `/iptv` with no args shows links to browse channels by country/category |
 | *(send a video/audio file)* | Downloads and plays it — >20 MB needs `API_SERVER_URL` (local Bot API server) |
-| `/info` | Now-playing panel with inline transport buttons — the same panel is attached to every "▶ Playing" / "📻 Tuned to" / "📺 Now streaming" message and to "⏭ Now playing" notifications (📸 frame shot, 📥 upload to chat, ✅ Watched/↩ Unwatched toggle, 🔈 unmute, 🗑 close included) |
+| `/info` | Now-playing panel with inline transport buttons — the same panel is attached to every "▶ Playing" / "📻 Tuned to" / "📺 Now streaming" message and to "⏭ Now playing" notifications (📸 frame shot, 📥 upload to chat, ✅ Watched/↩ Unwatched toggle, 🔈 unmute, 🗑 close included); it stays synced live with Mini App, PWA and remote API controls |
 | `/shot` | Send a screenshot of the current frame to the chat |
 | `/record [duration]` · `/record START END` | Record what's playing — video → H.264 mp4, radio/audio → voice message — and send it to the chat. Run again (or tap ⏺ Stop) to finish; auto-stops at 1 h. `duration` accepts `30m`, `1h`, `HH:MM:SS`; `START END` (e.g. `01:30:00 02:00:00`) clips a specific range for local files — live streams use the duration and ignore the start |
 | `/toggle` | Play/pause toggle (one command) |
@@ -92,7 +105,8 @@ the bot makes only outbound connections (unless you opt in to the
 | `/loop` | Toggle looping the playlist |
 | `/sleep <time>` | Sleep timer — stop playback after `45m` / `1.5h` (`off` to cancel) |
 | `/random [category]` | Play a random playlist — "just put something on" |
-| `/night` | Toggle loudness normalization (quiet dialogue ↑, explosions ↓) |
+| `/night` | Toggle audio loudness normalization (quiet dialogue ↑, explosions ↓) |
+| `/video_night` | Toggle warm/dim video night mode (the same filter as the Mini App Day/Night button) |
 | `/audio` | Switch to the next audio track (e.g. Spanish → English) |
 | `/sub [lang]` | Cycle subtitle tracks (no arg), or fetch and attach a subtitle for the current local file (e.g. `/sub en`, `/sub pt-br`) via OpenSubtitles |
 | `/sub_toggle` | Show / hide subtitles |
@@ -410,7 +424,7 @@ Only `BOT_TOKEN` is required.
 | `YTDL_UPDATE_DAYS` | `0` | If >0, auto-update yt-dlp every N days (recommended: `7`) and report version bumps in chat |
 | `REMOTE_PLAY_TOKEN` | *(none, API off)* | Turns on the [remote play API](#remote-play-api) and is the bearer token it requires |
 | `REMOTE_PLAY_BIND` | `127.0.0.1:8085` | `host:port` the remote play API listens on (a LAN or Tailscale address to reach it from other machines) |
-| `MINI_APP_URL` | *(none, off)* | HTTPS URL of the Mini App page (ending in `/mini/`, behind a private LAN/Tailscale HTTPS reverse proxy); `/mini` sends a WebApp button and bot startup registers a persistent chat menu button |
+| `MINI_APP_URL` | *(none, off)* | HTTPS URL of the Mini App page (ending in `/mini/`, behind a private LAN/Tailscale or public HTTPS reverse proxy); `/mini` sends a WebApp button and an "Open in browser" link, and bot startup registers a persistent chat menu button |
 | `MINI_APP_BIND` | `127.0.0.1:8086` | `host:port` the Mini App listener binds to; keep it on localhost/LAN/Tailscale and point the HTTPS proxy at it |
 | `BOT_USERNAME` | *(none)* | Bot username without `@` for the Telegram Login Widget on the browser sign-in page; register the `MINI_APP_URL` domain with `@BotFather` `/setdomain` first. Empty = browser-token link only |
 | `TMDB_API_KEY` | *(none, metadata off)* | Free TMDB v3 API key for movie/show/cartoon posters, descriptions, cast, genres, rating and runtime (cached in the state directory) |
@@ -480,8 +494,9 @@ while mpv is idle, and the call is `503` when mpv isn't running at all. `POST /c
 `{"action": …}`: `400` (listing the valid actions) for an unknown one, `503` when mpv is down, `422`
 with mpv's own reason if it rejects the command. The actions are the ones the Telegram panel offers —
 `toggle`, `pause`, `resume`, `back`, `fwd`, `prev`, `next`, `volup`, `voldown`, `mute`, `unmute`,
-`sub`, `audio`, `p0`/`p25`/`p50`/`p75`, `shuffle`, `loop`, `stop` — and both sides read the same
-table, so a control added there shows up in both at once.
+`sub`, `audio`, `p0`/`p25`/`p50`/`p75`, `shuffle`, `loop`, `night`, `video_night`, `stop` — and both
+sides read the same table, so a control added there shows up in both at once. Starting playback or
+changing controls from the remote API also updates the live now-playing panel in Telegram.
 
 `seek` is the one extra: it takes a `position` in seconds (`400` unless it is a number in 0–7 days) and jumps there exactly.
 
@@ -492,44 +507,48 @@ reach it through an SSH tunnel (`ssh -L 8085:127.0.0.1:8085 tv-box`).
 ## Telegram Mini App
 
 Optional mobile web UI for browsing the library and controlling playback — open it from Telegram
-with `/mini` (alias `/app`) or the persistent menu button. It has its own aiohttp listener
-(`MINI_APP_BIND`, default `127.0.0.1:8086`), separate from the [remote play API](#remote-play-api)
-listener (`REMOTE_PLAY_BIND`), so you can expose only the Mini App to a private LAN/Tailscale
-reverse proxy without also exposing the bearer-token API.
+with `/mini` (alias `/app`) or the persistent menu button. The `/mini` reply also includes an
+**Open in browser** link, so the same UI works in a desktop/mobile browser and can be installed as
+a PWA. It has its own aiohttp listener (`MINI_APP_BIND`, default `127.0.0.1:8086`), separate from
+the [remote play API](#remote-play-api) listener (`REMOTE_PLAY_BIND`), so you can expose only the
+Mini App through an HTTPS reverse proxy without also exposing the bearer-token API.
 
 ```bash
-# HTTPS URL ending in /mini/ — a private LAN/Tailscale reverse proxy terminates TLS
-MINI_APP_URL=https://homelab.tailnet.example/mini/
-MINI_APP_BIND=127.0.0.1:8086      # or a LAN/Tailscale address, never public
+# HTTPS URL ending in /mini/ — reverse proxy terminates TLS
+MINI_APP_URL=https://tv.example/mini/   # or a private LAN/Tailscale hostname
+MINI_APP_BIND=127.0.0.1:8086           # point the HTTPS proxy here
 ```
 
-Point a private HTTPS reverse proxy (Caddy, nginx, Tailscale Serve, …) at `MINI_APP_BIND`,
-forwarding `/mini/` (including `/mini/static/`, `/mini/api/` and `/mini/art/`). Telegram requires
-HTTPS for Web App buttons; prefer a LAN/Tailscale-only hostname instead of the public
-`gtamusic.duckdns.org` endpoint. Do not expose this listener directly to the internet: the UI,
-static assets, artwork and API are gated by a signed session cookie (or Telegram `initData` on API
-calls), with the same `ALLOWED_USERS` allowlist as the bot. `/mini/` serves the sign-in page
-directly when unauthenticated (keeping Telegram's `#tgWebAppData` fragment intact), signs in
-automatically inside Telegram, or accepts the short-lived browser link from `/mini` at
-`/mini/auth?token=…`. When `BOT_USERNAME` is set, the sign-in page also offers the Telegram Login
-Widget and validates its signed payload with `BOT_TOKEN` before issuing the same session cookie.
-`REMOTE_PLAY_TOKEN` is not used by the Mini App.
+Point an HTTPS reverse proxy (Caddy, nginx, Tailscale Serve, …) at `MINI_APP_BIND`, forwarding
+`/mini/` (including `/mini/static/`, `/mini/api/` and `/mini/art/`). Telegram requires HTTPS for
+Web App buttons; a public HTTPS hostname or a private LAN/Tailscale hostname both work. The
+listener is meant to sit behind that proxy: the UI, app shell, artwork and API are gated by a
+signed session cookie (or Telegram `initData` on API calls), with the same `ALLOWED_USERS` allowlist
+as the bot. `/mini/` serves the sign-in page directly when unauthenticated (keeping Telegram's
+`#tgWebAppData` fragment intact), signs in automatically inside Telegram, or accepts the
+short-lived browser link from `/mini` at `/mini/auth?token=…`. When `BOT_USERNAME` is set, the
+sign-in page also offers the Telegram Login Widget and validates its signed payload with
+`BOT_TOKEN` before issuing the same session cookie (register the Mini App host with BotFather
+`/setdomain`). `REMOTE_PLAY_TOKEN` is not used by the Mini App.
 
-The UI is installable as a PWA: `/mini/manifest.webmanifest`, `/mini/sw.js` and the icons are
-served by the same listener (public, no user data), while the app shell and API stay gated. The
-service worker caches only static shell assets and leaves `/mini/api/` and `/mini/auth` on the
-network so Telegram `initData` and Login Widget sessions keep working.
+The UI is installable as a PWA: `/mini/manifest.webmanifest`, `/mini/sw.js`, the favicon and icons
+are served by the same listener (public, no user data), while the app shell and API stay gated.
+The service worker caches only static shell assets and leaves `/mini/api/` and `/mini/auth` on the
+network so Telegram `initData` and Login Widget sessions keep working. Static assets are
+cache-versioned, and the settings gear opens a separate settings page with persisted app theme
+(light/dark), grid columns and items per page.
 
-The UI shows accurate now-playing status, current-media artwork (local/TMDB/placeholder fallback),
-transport/volume/seek/stop controls, mute state, screenshot and recording controls (posted to the
-bot chat), a video night-mode toggle (warm/dim mpv video; app theme lives in settings),
-audio/subtitle track selection when mpv exposes tracks, a searchable, category-filtered playlist
-browser with list/grid views, pagination, sorting and genre filtering, a separate settings page
-(theme, grid columns, items per page), a searchable history browser with replay/resume, and URL
-paste playback. `POST /mini/api/play` launches through the normal `player.play` /
-`player.play_url` paths and posts a live now-playing panel to the user's chat; that
-panel is kept in sync with mpv state changes from Telegram, the Mini App, PWA and
-remote API controls.
+The UI shows accurate now-playing status and progress, current-media artwork (local/TMDB/placeholder
+fallback), transport/volume/seek/stop controls, mute state with a matching icon, screenshot and
+recording controls (posted to the bot chat), a video night-mode toggle (warm/dim mpv video; app
+theme lives in settings), audio/subtitle track selection when mpv exposes tracks, a searchable,
+category-filtered playlist browser with list/grid views, pagination, sorting and genre filtering, a
+searchable history browser with replay/resume, and URL paste playback above the library/history
+tabs. Controls stay synced with authoritative mpv state when playback is changed from Telegram,
+another browser tab or the remote API. `POST /mini/api/play` launches through the normal
+`player.play` / `player.play_url` paths and posts a live now-playing panel to the user's chat; that
+panel is kept in sync with mpv state changes from Telegram, the Mini App, PWA and remote API
+controls.
 
 Without `MINI_APP_URL`, `/mini` explains how to configure it and no menu button is registered.
 
@@ -552,11 +571,11 @@ uv run ruff check .
 | `src/playlists.py` | Playlist discovery, query matching, on-disk validation |
 | `src/player.py` | Launch mpv (pkill + pre/post-play hooks + detached spawn) |
 | `src/remote.py` | Remote play API: `POST /play`, `GET /status`, `POST /ctl` behind a bearer token (off unless `REMOTE_PLAY_TOKEN` is set) |
-| `src/miniapp.py` | Telegram Mini App: `/mini/` UI + authenticated JSON API (Telegram `initData` + `ALLOWED_USERS`) |
-| `src/static/mini/` | Mini App static HTML/CSS/JS (no build step) |
+| `src/miniapp.py` | Telegram Mini App: `/mini/` UI + authenticated JSON API (Telegram `initData`, Login Widget/token session, `ALLOWED_USERS`), PWA assets and cached media lookup |
+| `src/static/mini/` | Mini App/PWA static HTML/CSS/JS, manifest, service worker, favicon and icons (no build step) |
 | `src/remote_queue.py` | The queue behind `POST /play` with `urls`: starts the next link when mpv ends one |
 | `src/keyboards.py` | Inline-keyboard builders for browsing, watch history, and Continue Watching |
-| `src/state.py` | Watch history state (JSON) — record, query, delete entries |
+| `src/state.py` | Watch history state (JSON) — record, query, delete entries; also tracks the Mini App menu button and live now-playing panel |
 | `src/watch_state.py` | Local watch state (SQLite `watch_state.db`) — progress, watched flag, playlist resume/Next up |
 | `docker-compose.yml` | Docker deployment (host networking + X11 bind) |
 | `Dockerfile` | Container build (Python 3.11 + mpv + i3-wm + xdotool) |
@@ -574,6 +593,9 @@ Telegram ─▶ bot.py ─▶ src/commands ─┤
 
 Playback/volume/info commands write straight to mpv's IPC socket from Python.
 Only launching a playlist (`/play`, tapping a button) spawns a process.
+Optional HTTP listeners run alongside polling: the [remote play API](#remote-play-api)
+(`src/remote.py`) and the [Telegram Mini App](#telegram-mini-app) (`src/miniapp.py`, with its own
+PWA assets).
 
 Window-manager glue is **not** built in — set the optional hooks instead
 (shell commands; they see `$PLAYLIST`, `$PLAYLIST_NAME`, `$MPV_SOCKET`,

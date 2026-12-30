@@ -783,6 +783,8 @@
       <a href="https://mpv.io" style="color: var(--accent);">mpv</a>-powered media center you control from
       the couch — or the other side of the world. <strong>No port forwarding, no
       VPN, no smart-TV apps</strong> — by default it only makes outbound connections.
+      Opt in to the Telegram Mini App (also usable in a browser or installable as a PWA)
+      or the bearer-token remote API when you want a full web remote.
     </p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#install">Get started</a>
@@ -805,13 +807,15 @@
     <p class="lead">Around 40 commands behind a Telegram user-ID allowlist — these are the highlights.</p>
 
     <div class="grid">
-      <div class="card"><span class="tile">📋</span><b>Browse your library</b><p>Categories → playlists as inline buttons, full-text search, an episode picker and chapter jumps.</p></div>
+      <div class="card"><span class="tile">📋</span><b>Browse your library</b><p>Categories → playlists as inline buttons, full-text search, Continue Watching / Next up rows, an episode picker and chapter jumps.</p></div>
+      <div class="card"><span class="tile">📱</span><b>Mini App &amp; PWA</b><p><code>/mini</code> (<code>/app</code>) opens a full library browser and remote inside Telegram, or open it in a browser / install it as a PWA. Transport, seek, volume, mute, tracks, screenshot &amp; record to chat, video night mode, searchable history and URL playback are all there; the settings gear persists light/dark theme, grid columns and items per page. A live now-playing panel stays synced in chat across Telegram, Mini App, PWA and the remote API.</p></div>
+      <div class="card"><span class="tile">🌙</span><b>Audio &amp; video night modes</b><p><code>/night</code> evens out audio loudness (dialogue ↑, explosions ↓); <code>/video_night</code> and the Mini App Day/Night button apply a warm, dimmed video filter.</p></div>
       <div class="card"><span class="tile">🎭</span><b>Posters &amp; descriptions</b><p>Optional <a href="https://www.themoviedb.org/" style="color: var(--accent);">TMDB</a> integration (<code>TMDB_API_KEY</code>) adds movie/show/cartoon posters, year and overview to library cards, and shows the poster above the now-playing controls.</p></div>
       <div class="card"><span class="tile">🔗</span><b>Stream any link</b><p>Send a YouTube / SoundCloud / any yt-dlp URL — it plays on the TV, subtitles fetched automatically.</p></div>
       <div class="card"><span class="tile">🧩</span><b>Even pages yt-dlp can't read</b><p>Drop-in site plugins, plus an optional headless-Chromium fallback that sniffs the stream from JavaScript-only players.</p></div>
       <div class="card"><span class="tile">🔎</span><b>Search YouTube from chat</b><p><code>/yt lofi beats</code> — top results with thumbnails, tap one to play.</p></div>
       <div class="card"><span class="tile">📨</span><b>Forward video files</b><p>Any Telegram video plays on the TV — up to 2 GB with a local Bot API server.</p></div>
-      <div class="card"><span class="tile">🎛</span><b>Full transport control</b><p>The now-playing panel rides on every "▶ Playing" message: pause, seek, %-jump, volume, mute, speed, tracks, 📸 shot, ⏺ clip, 📥 upload, 🗑 close.</p></div>
+      <div class="card"><span class="tile">🎛</span><b>Full transport control</b><p>The now-playing panel rides on every "▶ Playing" message: pause, seek, %-jump, volume, mute, speed, tracks, 📸 shot, ⏺ clip, 📥 upload, 🗑 close — and stays live-synced with Mini App, PWA and remote API controls.</p></div>
       <div class="card"><span class="tile">📥</span><b>Upload what's playing</b><p>One tap sends the current file — or the downloaded stream, with a live progress bar — to the chat. Up to 2 GB with a local Bot API server.</p></div>
       <div class="card"><span class="tile">⏺</span><b>Record &amp; clip</b><p>Capture what's playing to an H.264 mp4, or the radio to a voice message, and get it right in the chat — tap once to start, again to stop.</p></div>
       <div class="card"><span class="tile">🕘</span><b>Watch history</b><p>Last 20 played, paginated. Tap the title to replay (streams resume from the saved position), tap the icon to copy the URL/path, tap 🗑 to remove the entry.</p></div>
@@ -901,7 +905,8 @@ nix run github:antlis/tg-mpv-bot
       <div class="group">
         <h3>Browse &amp; play</h3>
         <div class="cmds">
-          <div class="row"><div class="cmd-name"><code>/library</code></div><span>browse by category, or tap 🔍 Search and reply with a title — opens with "▶ Continue: last watched"</span></div>
+          <div class="row"><div class="cmd-name"><code>/library</code></div><span>browse by category, or tap 🔍 Search and reply with a title — includes Continue Watching / Next up rows</span></div>
+          <div class="row"><div class="cmd-name"><code>/mini</code> · <code>/app</code></div><span>open the Mini App inside Telegram, or use its "Open in browser" link for browser/PWA access</span></div>
           <div class="row"><div class="cmd-name"><code>/play &lt;query&gt;</code></div><span>play by name or number (<code>/mpv</code> works too)</span></div>
           <div class="row"><div class="cmd-name"><code>/search [cat] &lt;text&gt;</code></div><span>every match as a play button</span></div>
           <div class="row"><div class="cmd-name"><code>/random [category]</code></div><span>"just put something on"</span></div>
@@ -925,7 +930,7 @@ nix run github:antlis/tg-mpv-bot
       <div class="group">
         <h3>Transport</h3>
         <div class="cmds">
-          <div class="row"><div class="cmd-name"><code>/info</code></div><span>now-playing panel — it also rides on every "▶ Playing" message</span></div>
+          <div class="row"><div class="cmd-name"><code>/info</code></div><span>now-playing panel — rides on every "▶ Playing" message and stays synced with Mini App/PWA/remote controls</span></div>
           <div class="row"><div class="cmd-name"><code>/toggle</code></div><span>play / pause (also <code>/pause</code>, <code>/unpause</code>)</span></div>
           <div class="row"><div class="cmd-name"><code>/fwd</code> · <code>/back</code></div><span>seek +30s / −10s</span></div>
           <div class="row"><div class="cmd-name"><code>/goto &lt;pos&gt;</code></div><span>jump to <code>1:23:45</code>, <code>90</code> (s) or <code>75%</code></span></div>
@@ -952,7 +957,8 @@ nix run github:antlis/tg-mpv-bot
           <div class="row"><div class="cmd-name"><code>/audio</code></div><span>switch audio track (e.g. Spanish → English)</span></div>
           <div class="row"><div class="cmd-name"><code>/sub [lang]</code></div><span>switch subtitle track, or fetch OpenSubtitles for the current file (<code>/sub en</code>; <code>/sub_toggle</code> to hide)</span></div>
           <div class="row"><div class="cmd-name"><code>/subdelay [±sec]</code></div><span>shift subtitle timing (<code>0</code> resets; panel buttons nudge ±0.5s)</span></div>
-          <div class="row"><div class="cmd-name"><code>/night</code></div><span>loudness normalization: explosions ↓, dialogue ↑</span></div>
+          <div class="row"><div class="cmd-name"><code>/night</code></div><span>audio loudness normalization: explosions ↓, dialogue ↑</span></div>
+          <div class="row"><div class="cmd-name"><code>/video_night</code></div><span>warm, dimmed video filter (same as the Mini App Day/Night button)</span></div>
         </div>
       </div>
 

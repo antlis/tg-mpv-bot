@@ -691,6 +691,20 @@ async def cmd_night(message: Message) -> None:
     )
 
 
+@router.message(Command("video_night"))
+async def cmd_video_night(message: Message) -> None:
+    """Toggle the warm, dimmed video filter for late-night viewing."""
+    on, err = await _ipc(lambda c: c.toggle_video_night())
+    await message.reply(
+        err
+        or (
+            "🌙 Video night mode ON — warm, dimmed video"
+            if on
+            else "☀ Video night mode off"
+        )
+    )
+
+
 # ── Sleep timer ─────────────────────────────────────────────────────
 
 _sleep_task: asyncio.Task | None = None
@@ -2667,7 +2681,8 @@ async def cmd_help(message: Message) -> None:
         "<b>/speed</b> [x] — playback speed (buttons or value)\n"
         "<b>/sleep</b> &lt;time&gt; — stop playback after e.g. 45m / 1.5h\n"
         "<b>/random</b> [category] — play a random playlist\n"
-        "<b>/night</b> — loudness normalization for late-night viewing\n"
+        "<b>/night</b> — audio loudness normalization for late-night viewing\n"
+        "<b>/video_night</b> — warm/dim video filter for late-night viewing\n"
         "<b>/shuffle</b> · <b>/loop</b>\n"
         "<b>/audio</b> switch audio track\n"
         "<b>/sub</b> [lang] — cycle tracks, or fetch subtitles for the current file (e.g. <code>/sub en</code>)\n"
