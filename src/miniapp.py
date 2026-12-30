@@ -501,7 +501,11 @@ async def auth_middleware(
 ) -> web.StreamResponse:
     """Gate the Mini App UI, static assets, artwork and API by session or initData."""
     path = request.path
-    if path in _PUBLIC_PATHS or not path.startswith("/mini"):
+    if (
+        path in _PUBLIC_PATHS
+        or path.startswith("/mini/static/")
+        or not path.startswith("/mini")
+    ):
         return await handler(request)
     settings = request.app[SETTINGS_KEY]
     if not enabled(settings):

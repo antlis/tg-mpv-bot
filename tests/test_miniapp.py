@@ -232,17 +232,17 @@ async def client(app_settings: Settings):
         yield c
 
 
-async def test_static_ui_and_art_require_auth(client):
+async def test_app_shell_and_art_require_auth(client):
     page = await client.get("/mini/", allow_redirects=False)
     assert page.status == 200
     assert "telegram-web-app.js" in await page.text()
     assert "Sign in" in await page.text()
 
     js = await client.get("/mini/static/app.js")
-    assert js.status == 401
+    assert js.status == 200
 
     css = await client.get("/mini/static/style.css")
-    assert css.status == 401
+    assert css.status == 200
 
     art = await client.get("/mini/art/placeholder")
     assert art.status == 401
@@ -312,8 +312,8 @@ async def test_pwa_assets_are_served_and_linked(client):
     assert page.status == 200
     assert 'rel="manifest"' in await page.text()
 
-    # PWA assets are public; the app shell and JS still require auth.
-    assert (await client.get("/mini/static/app.js")).status == 401
+    # Static assets are public so the service worker can cache the shell.
+    assert (await client.get("/mini/static/app.js")).status == 200
     session = await client.post("/mini/api/session", json={"init_data": make_init_data()})
     assert session.status == 200
     page = await client.get("/mini/")
