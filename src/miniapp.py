@@ -1064,6 +1064,16 @@ async def _api_play(request: web.Request) -> web.Response:
         except Exception:
             logger.exception("Mini App play failed")
             return _error(500, "playback failed")
+    user = request[MINI_USER_KEY]
+    state.set_notify_chat(settings.state_file, user.id)
+    bot = request.app.get(BOT_KEY)
+    if bot is not None:
+        from src import commands
+
+        try:
+            await commands.start_live_panel(bot, user.id, settings)
+        except Exception:
+            logger.exception("Mini App live panel failed")
     return web.json_response(
         {"ok": True, "title": title, "epoch": player.playback_epoch()}
     )
@@ -1095,6 +1105,11 @@ async def _api_ctl(request: web.Request) -> web.Response:
             return _error(500, "capture failed")
         if err:
             return _error(503, err)
+        if action == "record":
+            try:
+                await commands.sync_live_panel(bot, _settings(request), force=True)
+            except Exception:
+                logger.exception("Mini App live panel sync failed")
         return web.json_response(
             {"ok": True, "action": action, "recording": recording}
         )
@@ -1112,6 +1127,14 @@ async def _api_ctl(request: web.Request) -> web.Response:
     except Exception:
         logger.exception("Mini App ctl failed")
         return _error(500, "control failed")
+    bot = request.app.get(BOT_KEY)
+    if bot is not None:
+        from src import commands
+
+        try:
+            await commands.sync_live_panel(bot, _settings(request), force=True)
+        except Exception:
+            logger.exception("Mini App live panel sync failed")
     return web.json_response({"ok": True, "action": action})
 
 

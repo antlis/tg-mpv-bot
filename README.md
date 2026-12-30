@@ -527,7 +527,9 @@ audio/subtitle track selection when mpv exposes tracks, a searchable, category-f
 browser with list/grid views, pagination, sorting and genre filtering, a separate settings page
 (theme, grid columns, items per page), a searchable history browser with replay/resume, and URL
 paste playback. `POST /mini/api/play` launches through the normal `player.play` /
-`player.play_url` paths.
+`player.play_url` paths and posts a live now-playing panel to the user's chat; that
+panel is kept in sync with mpv state changes from Telegram, the Mini App, PWA and
+remote API controls.
 
 Without `MINI_APP_URL`, `/mini` explains how to configure it and no menu button is registered.
 

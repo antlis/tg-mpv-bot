@@ -661,6 +661,50 @@ async def test_history_delete_persists(client):
     assert resp.status == 400
 
 
+async def test_play_starts_live_panel_in_user_chat(app_settings, monkeypatch):
+    fake_bot = object()
+    calls = []
+
+    async def fake_start(bot, chat_id, settings=None):
+        calls.append((bot, chat_id, settings))
+
+    monkeypatch.setattr(commands, "start_live_panel", fake_start)
+    monkeypatch.setattr(
+        player, "play_url", lambda settings, url, progress, start: "Title"
+    )
+    async with TestClient(
+        TestServer(miniapp.make_app(app_settings, bot=fake_bot))
+    ) as client:
+        resp = await client.post(
+            "/mini/api/play",
+            json={"url": "https://example.com/v"},
+            headers=auth_headers(),
+        )
+        assert resp.status == 200
+    assert calls == [(fake_bot, 42, app_settings)]
+    assert state.notify_chat(app_settings.state_file) == 42
+
+
+async def test_ctl_syncs_live_panel_with_bot(app_settings, fake_mpv, monkeypatch):
+    fake_bot = object()
+    calls = []
+
+    async def fake_sync(bot, settings, *, force=False):
+        calls.append((bot, settings, force))
+
+    monkeypatch.setattr(commands, "sync_live_panel", fake_sync)
+    async with TestClient(
+        TestServer(miniapp.make_app(app_settings, bot=fake_bot))
+    ) as client:
+        resp = await client.post(
+            "/mini/api/ctl",
+            json={"action": "toggle"},
+            headers=auth_headers(),
+        )
+        assert resp.status == 200
+    assert calls == [(fake_bot, app_settings, True)]
+
+
 async def test_play_url_validates_and_launches(client, monkeypatch):
     calls = []
     monkeypatch.setattr(player, "play_url", lambda settings, url, progress, start: calls.append((url, start)) or "Title")
