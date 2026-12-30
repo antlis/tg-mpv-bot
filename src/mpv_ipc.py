@@ -351,6 +351,24 @@ class MpvClient:
             isinstance(f, dict) and f.get("label") == "night" for f in filters
         )
 
+    def video_night_enabled(self) -> bool:
+        filters = self._safe_get("vf") or []
+        return any(
+            isinstance(f, dict) and f.get("label") == "night" for f in filters
+        )
+
+    def toggle_video_night(self) -> bool:
+        """Toggle a warm, dimmed video filter; True = now on."""
+        if self.video_night_enabled():
+            self.command("vf", "remove", "@night")
+            self.show_text("Video night mode: off")
+            return False
+        self.command(
+            "vf", "add", "@night:eq=brightness=-0.07:contrast=0.95:saturation=0.85:gamma_b=0.8"
+        )
+        self.show_text("Video night mode: on")
+        return True
+
     def toggle_night(self) -> bool:
         """Toggle loudness normalization (night mode); True = now on.
 
@@ -407,6 +425,7 @@ CTL_ACTIONS: dict[str, Callable[[MpvClient], Any]] = {
     "shuffle": lambda c: c.shuffle(),
     "loop": lambda c: c.toggle_loop(),
     "night": lambda c: c.toggle_night(),
+    "video_night": lambda c: c.toggle_video_night(),
     "stop": lambda c: c.quit(),
     "refresh": lambda c: None,
 }

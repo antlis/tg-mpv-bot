@@ -518,7 +518,10 @@ async def test_library_starts_background_metadata_warmup(tmp_path, monkeypatch):
         assert meta["metadata_warming"] is False
 
 
-async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv):
+async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv, monkeypatch):
+    monkeypatch.setattr(
+        FakeMpvClient, "video_night_enabled", lambda self: True, raising=False
+    )
     resp = await client.get("/mini/api/status", headers=auth_headers())
     assert resp.status == 200
     body = await resp.json()
@@ -526,6 +529,7 @@ async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv):
     assert body["playing"] is True
     assert body["title"] == "Heat"
     assert body["queue"] is None
+    assert body["video_night"] is True
 
     fake_mpv.error = MpvNotRunning("mpv is not running")
     down = await client.get("/mini/api/status", headers=auth_headers())
@@ -758,6 +762,13 @@ async def test_ctl_runs_shared_actions(client, fake_mpv):
     )
     assert resp.status == 200
     assert fake_mpv.calls == [("toggle_night", ())]
+
+    fake_mpv.calls.clear()
+    resp = await client.post(
+        "/mini/api/ctl", json={"action": "video_night"}, headers=auth_headers()
+    )
+    assert resp.status == 200
+    assert fake_mpv.calls == [("toggle_video_night", ())]
 
     before = list(fake_mpv.calls)
     bad = await client.post(

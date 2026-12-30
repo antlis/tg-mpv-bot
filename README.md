@@ -522,7 +522,7 @@ network so Telegram `initData` and Login Widget sessions keep working.
 
 The UI shows accurate now-playing status, current-media artwork (local/TMDB/placeholder fallback),
 transport/volume/seek/stop controls, mute state, screenshot and recording controls (posted to the
-bot chat), a night-mode toggle that switches the app theme and mpv's loudness normalization,
+bot chat), a video night-mode toggle (warm/dim mpv video; app theme lives in settings),
 audio/subtitle track selection when mpv exposes tracks, a searchable, category-filtered playlist
 browser with list/grid views, pagination, sorting and genre filtering, a separate settings page
 (theme, grid columns, items per page), a searchable history browser with replay/resume, and URL

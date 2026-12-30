@@ -150,11 +150,13 @@
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", theme === "dark" ? "#0f1115" : "#f4f6fb");
     if (themeSelect) themeSelect.value = theme;
-    if (nightBtn) {
-      nightBtn.textContent = theme === "dark" ? "☀ Day" : "🌙 Night";
-      nightBtn.classList.toggle("active", theme === "dark");
-      nightBtn.setAttribute("aria-pressed", String(theme === "dark"));
-    }
+  }
+
+  function renderNightButton(on) {
+    if (!nightBtn) return;
+    nightBtn.textContent = on ? "☀ Day" : "🌙 Night";
+    nightBtn.classList.toggle("active", Boolean(on));
+    nightBtn.setAttribute("aria-pressed", String(Boolean(on)));
   }
 
   function syncSettingsControls() {
@@ -283,6 +285,7 @@
     document.querySelectorAll("[data-ctl]").forEach((button) => {
       button.disabled = !enabled;
     });
+    if (nightBtn) nightBtn.disabled = !enabled;
   }
 
   function renderStatus() {
@@ -294,6 +297,7 @@
       nowStatus.classList.add("idle");
       toggleBtn.textContent = "⏸";
       if (muteBtn) muteBtn.textContent = "🔇 Mute";
+      renderNightButton(Boolean(statusData && statusData.video_night));
       if (recordBtn) {
         recordBtn.textContent = "⏺ Rec";
         recordBtn.classList.remove("active");
@@ -319,6 +323,7 @@
       nowStatus.classList.add("idle");
       toggleBtn.textContent = "▶";
       if (muteBtn) muteBtn.textContent = "🔇 Mute";
+      renderNightButton(false);
       if (recordBtn) {
         recordBtn.textContent = "⏺ Rec";
         recordBtn.classList.remove("active");
@@ -346,6 +351,7 @@
     nowStatus.classList.toggle("idle", Boolean(data.paused));
     toggleBtn.textContent = data.paused ? "▶" : "⏸";
     if (muteBtn) muteBtn.textContent = data.mute ? "🔊 Unmute" : "🔇 Mute";
+    renderNightButton(Boolean(data.video_night));
     if (recordBtn) {
       const recording = Boolean(data.recording);
       recordBtn.textContent = recording ? "⏹ Stop" : "⏺ Rec";
@@ -459,6 +465,10 @@
         statusData = { ...statusData, recording: data.recording };
         renderStatus();
       }
+      if (action === "video_night" && statusData) {
+        statusData = { ...statusData, video_night: !Boolean(statusData.video_night) };
+        renderStatus();
+      }
       if (announce) {
         if (action === "snap") toast("📸 Screenshot sent");
         else if (action === "record") {
@@ -474,10 +484,10 @@
   }
 
   async function toggleNightMode() {
-    const next = theme === "dark" ? "light" : "dark";
-    applyTheme(next, true);
-    const ok = await ctl("night", {}, false);
-    if (ok) toast(next === "dark" ? "🌙 Night mode" : "☀ Day mode");
+    const ok = await ctl("video_night", {}, false);
+    if (ok) {
+      toast(statusData && statusData.video_night ? "🌙 Video night mode" : "☀ Day mode");
+    }
   }
 
   function actionLabel(action) {
@@ -493,6 +503,7 @@
       snap: "Screenshot sent",
       record: "Recording toggled",
       night: "Night mode toggled",
+      video_night: "Video night mode toggled",
       stop: "Stopped",
     };
     return labels[action] || action;

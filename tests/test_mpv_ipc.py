@@ -77,14 +77,14 @@ class FakeMpv:
             elif prop in ("pause", "mute"):  # flip the boolean
                 self.props[prop] = not self.props.get(prop, False)
             return {"error": "success", "request_id": rid}
-        if name == "af":  # audio-filter add/remove with @label syntax
+        if name in ("af", "vf"):  # filter add/remove with @label syntax
             op, spec = cmd[1], cmd[2]
-            filters = self.props.setdefault("af", [])
+            filters = self.props.setdefault(name, [])
             if op == "add" and spec.startswith("@"):
                 label, _, fname = spec[1:].partition(":")
                 filters.append({"name": fname.split("=")[0], "label": label})
             elif op == "remove" and spec.startswith("@"):
-                self.props["af"] = [f for f in filters if f.get("label") != spec[1:]]
+                self.props[name] = [f for f in filters if f.get("label") != spec[1:]]
             return {"error": "success", "request_id": rid}
         if name in ("seek", "quit", "playlist-next", "playlist-prev", "playlist-shuffle"):
             return {"error": "success", "request_id": rid}
@@ -212,6 +212,15 @@ def test_toggle_night(fake_mpv):
     assert fake_mpv.props["af"] == [{"name": "loudnorm", "label": "night"}]
     assert client.toggle_night() is False  # second call removes it
     assert fake_mpv.props["af"] == []
+
+
+def test_toggle_video_night(fake_mpv):
+    client = MpvClient(fake_mpv.path)
+    assert client.video_night_enabled() is False
+    assert client.toggle_video_night() is True
+    assert fake_mpv.props["vf"] == [{"name": "eq", "label": "night"}]
+    assert client.toggle_video_night() is False
+    assert fake_mpv.props["vf"] == []
 
 
 def test_screenshot_to_file(fake_mpv):

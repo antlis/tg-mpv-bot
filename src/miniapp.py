@@ -959,8 +959,11 @@ async def _api_status(request: web.Request) -> web.Response:
     except Exception:
         logger.debug("Mini App track lookup failed", exc_info=True)
     night = False
+    video_night = False
     try:
-        night = bool(await asyncio.to_thread(remote._client(settings).night_enabled))
+        client = remote._client(settings)
+        night = bool(await asyncio.to_thread(client.night_enabled))
+        video_night = bool(await asyncio.to_thread(client.video_night_enabled))
     except (MpvNotRunning, MpvError, AttributeError):
         pass
     except Exception:
@@ -973,6 +976,7 @@ async def _api_status(request: web.Request) -> web.Response:
             "media": media,
             "tracks": tracks,
             "night": night,
+            "video_night": video_night,
             "recording": commands._is_recording(),
             "epoch": player.playback_epoch(),
         }
