@@ -84,6 +84,8 @@
   let statusData = null;
   let statusInFlight = false;
   let statusQueued = false;
+  let statusAbort = null;
+  let statusRequestId = 0;
   let seekDragging = false;
   let toastTimer = null;
   let pendingPlayback = null;
@@ -246,7 +248,7 @@
     const headers = Object.assign({}, options.headers || {}, {
       "X-Telegram-Init-Data": initData,
     });
-    const init = Object.assign({}, options, { headers });
+    const init = Object.assign({ cache: "no-store" }, options, { headers });
     if (init.body) {
       headers["Content-Type"] = "application/json";
     }
@@ -410,14 +412,21 @@
     return `Queue ${queue.position + 1}/${queue.count}`;
   }
 
-  async function refreshStatus() {
-    if (statusInFlight) {
+  async function refreshStatus({ force = false } = {}) {
+    if (statusInFlight && !force) {
       statusQueued = true;
       return;
     }
+    if (force && statusAbort) statusAbort.abort();
+    const requestId = ++statusRequestId;
+    const controller = new AbortController();
+    statusAbort = controller;
     statusInFlight = true;
+    statusQueued = false;
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
     try {
-      const data = await api("api/status");
+      const data = await api("api/status", { signal: controller.signal });
+      if (requestId !== statusRequestId) return;
       if (pendingPlayback && Date.now() < pendingPlayback.until) {
         if (
           pendingPlayback.epoch !== null &&
@@ -432,17 +441,22 @@
       }
       if (!pendingPlayback) statusData = data;
     } catch (err) {
-      if (err.status !== 503) {
+      if (requestId !== statusRequestId) return;
+      if (err.name !== "AbortError" && err.status !== 503) {
         console.warn("status failed:", err.message);
       }
       statusData = null;
       if (pendingPlayback && Date.now() >= pendingPlayback.until) pendingPlayback = null;
     } finally {
-      statusInFlight = false;
-      renderStatus();
-      if (statusQueued) {
-        statusQueued = false;
-        refreshStatus();
+      window.clearTimeout(timeout);
+      if (requestId === statusRequestId) {
+        statusAbort = null;
+        statusInFlight = false;
+        renderStatus();
+        if (statusQueued) {
+          statusQueued = false;
+          refreshStatus();
+        }
       }
     }
   }
@@ -453,29 +467,13 @@
         method: "POST",
         body: JSON.stringify(Object.assign({ action }, extra)),
       });
-      if (action === "toggle" && statusData) {
-        statusData = { ...statusData, paused: !Boolean(statusData.paused) };
-        renderStatus();
-      }
-      if (action === "mute" && statusData) {
-        statusData = { ...statusData, mute: !Boolean(statusData.mute) };
-        renderStatus();
-      }
-      if (action === "record" && statusData && typeof data.recording === "boolean") {
-        statusData = { ...statusData, recording: data.recording };
-        renderStatus();
-      }
-      if (action === "video_night" && statusData) {
-        statusData = { ...statusData, video_night: !Boolean(statusData.video_night) };
-        renderStatus();
-      }
       if (announce) {
         if (action === "snap") toast("📸 Screenshot sent");
         else if (action === "record") {
           toast(data.recording ? "⏺ Recording started" : "⏹ Recording stopped");
         } else toast(actionLabel(action));
       }
-      window.setTimeout(refreshStatus, 180);
+      await refreshStatus({ force: true });
       return true;
     } catch (err) {
       toast(err.message || "Control failed", true);
@@ -910,9 +908,11 @@
   }
 
   function bindEvents() {
-    window.addEventListener("focus", refreshStatus);
+    const resync = () => refreshStatus({ force: true });
+    window.addEventListener("focus", resync);
+    window.addEventListener("pageshow", resync);
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) refreshStatus();
+      if (!document.hidden) resync();
     });
     document.querySelectorAll("[data-ctl]").forEach((button) => {
       button.addEventListener("click", () => ctl(button.dataset.ctl));

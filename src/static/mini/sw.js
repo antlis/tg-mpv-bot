@@ -1,8 +1,8 @@
-const CACHE = "tg-mpv-bot-shell-v5";
+const CACHE = "tg-mpv-bot-shell-v6";
 const SHELL = [
   "/mini/",
-  "/mini/static/style.css?v=5",
-  "/mini/static/app.js?v=5",
+  "/mini/static/style.css?v=6",
+  "/mini/static/app.js?v=6",
   "/mini/manifest.webmanifest",
   "/mini/favicon.svg",
   "/mini/icon-192.png",

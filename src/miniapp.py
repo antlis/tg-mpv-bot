@@ -285,7 +285,11 @@ def validate_login_widget(
 
 
 def _error(status: int, message: str) -> web.Response:
-    return web.json_response({"ok": False, "error": message}, status=status)
+    return web.json_response(
+        {"ok": False, "error": message},
+        status=status,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _init_data_from_request(request: web.Request) -> str:
@@ -524,7 +528,9 @@ async def auth_middleware(
             logger.warning("Rejected Mini App request from user %s: not allowed", user.id)
             return _error(403, "forbidden")
         request[MINI_USER_KEY] = user
-        return await handler(request)
+        response = await handler(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
     user = _request_user(request, settings)
     if user is None:
         if path in ("/mini", "/mini/"):

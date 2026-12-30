@@ -524,6 +524,7 @@ async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv, monk
     )
     resp = await client.get("/mini/api/status", headers=auth_headers())
     assert resp.status == 200
+    assert resp.headers["Cache-Control"] == "no-store"
     body = await resp.json()
     assert body["ok"] is True
     assert body["playing"] is True
@@ -534,6 +535,7 @@ async def test_status_returns_status_and_handles_mpv_down(client, fake_mpv, monk
     fake_mpv.error = MpvNotRunning("mpv is not running")
     down = await client.get("/mini/api/status", headers=auth_headers())
     assert down.status == 503
+    assert down.headers["Cache-Control"] == "no-store"
     assert (await down.json())["error"] == "mpv is not running"
 
 
