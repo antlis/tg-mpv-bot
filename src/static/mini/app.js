@@ -281,7 +281,7 @@
 
   function setControlsEnabled(enabled) {
     document.querySelectorAll("[data-ctl]").forEach((button) => {
-      button.disabled = !enabled && button.dataset.ctl !== "toggle";
+      button.disabled = !enabled;
     });
   }
 
