@@ -578,7 +578,13 @@ async def test_status_enriches_current_media_with_local_art(tmp_path, fake_mpv, 
     )
     monkeypatch.setattr(FakeMpvClient, "status", {"playing": True, "title": "Heat", "path": str(media)})
     async with TestClient(TestServer(miniapp.make_app(settings))) as client:
-        body = await (await client.get("/mini/api/status", headers=auth_headers())).json()
+        await client.get("/mini/api/library", headers=auth_headers())
+        body = {}
+        for _ in range(100):
+            body = await (await client.get("/mini/api/status", headers=auth_headers())).json()
+            if body["media"]["category"] == "movie":
+                break
+            await asyncio.sleep(0.01)
         media_info = body["media"]
         assert media_info["title"] == "Heat"
         assert media_info["category"] == "movie"
@@ -590,6 +596,46 @@ async def test_status_enriches_current_media_with_local_art(tmp_path, fake_mpv, 
         assert await art.read() == b"jpeg-bytes"
         placeholder = await client.get("/mini/art/placeholder", headers=auth_headers())
         assert placeholder.status == 200
+
+
+async def test_status_returns_immediately_while_media_index_builds(tmp_path, fake_mpv, monkeypatch):
+    playlists_dir = tmp_path / "movie" / "playlists"
+    playlists_dir.mkdir(parents=True)
+    media = tmp_path / "movie" / "Heat.mkv"
+    media.write_bytes(b"x")
+    (playlists_dir / "Heat.m3u").write_text(f"{media}\n")
+    settings = Settings(
+        bot_token=TOKEN,
+        allowed_users=[42],
+        mini_app_url="https://bot.example/mini/",
+        playlist_dirs=[playlists_dir],
+        state_file=tmp_path / "state.json",
+    )
+    original = miniapp._build_media_index
+
+    def slow_index(pls):
+        time.sleep(0.3)
+        return original(pls)
+
+    monkeypatch.setattr(miniapp, "_build_media_index", slow_index)
+    monkeypatch.setattr(FakeMpvClient, "status", {"playing": True, "title": "Heat", "path": str(media)})
+    async with TestClient(TestServer(miniapp.make_app(settings))) as client:
+        await client.get("/mini/api/library", headers=auth_headers())
+        started = time.monotonic()
+        first = await client.get("/mini/api/status", headers=auth_headers())
+        assert time.monotonic() - started < 0.25
+        assert first.status == 200
+        first_body = await first.json()
+        assert first_body["playing"] is True
+        assert first_body["media"]["title"] == "Heat"
+        for _ in range(100):
+            task = client.server.app[miniapp.STATE_KEY].media_index_task
+            if task is not None and task.done():
+                break
+            await asyncio.sleep(0.01)
+        later = await (await client.get("/mini/api/status", headers=auth_headers())).json()
+        assert later["media"]["title"] == "Heat"
+        assert later["media"]["category"] == "movie"
 
 
 async def test_status_uses_url_thumbnail_from_history(client, fake_mpv, monkeypatch):

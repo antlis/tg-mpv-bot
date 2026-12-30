@@ -15,8 +15,9 @@ import hmac
 import html
 import json
 import logging
+import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -63,6 +64,9 @@ class MiniUser:
 class _MiniAppState:
     metadata_task: asyncio.Task | None = None
     playlists: list[playlists.Playlist] | None = None
+    media_index: dict[str, playlists.Playlist] | None = None
+    media_index_task: asyncio.Task | None = None
+    media_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 STATE_KEY = web.AppKey("miniapp_state", _MiniAppState)
@@ -723,32 +727,85 @@ def _playlist_image(playlist: playlists.Playlist) -> Path | None:
     return _find_local_image(playlist.path)
 
 
-def _playlist_for_current(
-    pls: list[playlists.Playlist], media_path: str | None
-) -> playlists.Playlist | None:
-    if not media_path:
-        return None
-    found = metadata.playlist_for_media(pls, media_path)
-    if found is not None:
-        return found
-    try:
-        target = Path(media_path).resolve()
-    except OSError:
-        target = Path(media_path)
+def _media_path_key(path: str | Path) -> str:
+    return os.path.normpath(os.path.abspath(str(path)))
+
+
+def _build_media_index(pls: list[playlists.Playlist]) -> dict[str, playlists.Playlist]:
+    index: dict[str, playlists.Playlist] = {}
     for playlist in pls:
         try:
-            if playlist.path.resolve() == target:
-                return playlist
+            entries = playlists.read_entries(playlist.path)
         except OSError:
             continue
-    return None
+        for entry in entries:
+            candidate = metadata._local_path(entry)
+            if candidate is None:
+                continue
+            if not candidate.is_absolute():
+                candidate = playlist.path.parent / candidate
+            index.setdefault(_media_path_key(candidate), playlist)
+    return index
+
+
+async def _build_media_index_task(app: web.Application, pls: list[playlists.Playlist]) -> None:
+    try:
+        index = await asyncio.to_thread(_build_media_index, pls)
+    except Exception:
+        logger.exception("Mini App media index build failed")
+        index = {}
+    state = app[STATE_KEY]
+    if state.playlists is pls:
+        state.media_index = index
+        state.media_cache.clear()
+
+
+def _ensure_media_index_task(app: web.Application, pls: list[playlists.Playlist]) -> None:
+    state = app[STATE_KEY]
+    if state.media_index is not None:
+        return
+    if state.media_index_task is not None and not state.media_index_task.done():
+        return
+    state.media_index_task = asyncio.create_task(_build_media_index_task(app, pls))
+
+
+async def _current_media_cached(
+    request: web.Request, settings: Settings, status: dict[str, Any]
+) -> dict[str, Any]:
+    state = request.app[STATE_KEY]
+    media_path = status.get("path") if isinstance(status.get("path"), str) else ""
+    cache_key = media_path or "__none__"
+    cached = state.media_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    local = (
+        metadata._local_path(media_path)
+        if media_path and not media_path.startswith(("http://", "https://"))
+        else None
+    )
+    if local is not None and state.media_index is None:
+        pls = await _cached_playlists(request)
+        _ensure_media_index_task(request.app, pls)
+        return {
+            "id": "",
+            "title": status.get("title") or "",
+            "category": "",
+            "poster": "/mini/art/placeholder",
+        }
+    playlist = None
+    if local is not None and state.media_index is not None:
+        playlist = state.media_index.get(_media_path_key(local))
+    media = await asyncio.to_thread(_current_media, settings, status, playlist)
+    if len(state.media_cache) > 64:
+        state.media_cache.clear()
+    state.media_cache[cache_key] = media
+    return media
 
 
 def _current_media(
-    settings: Settings, status: dict[str, Any], pls: list[playlists.Playlist]
+    settings: Settings, status: dict[str, Any], playlist: playlists.Playlist | None
 ) -> dict[str, Any]:
     media_path = status.get("path") if isinstance(status.get("path"), str) else None
-    playlist = _playlist_for_current(pls, media_path)
     if playlist is not None:
         meta = None
         if settings.tmdb_api_key:
@@ -882,14 +939,15 @@ def _ensure_metadata_warm(
 
 async def _cleanup_metadata(app: web.Application) -> None:
     state = app[STATE_KEY]
-    task = state.metadata_task
-    if task is not None and not task.done():
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+    for task in (state.metadata_task, state.media_index_task):
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
     state.metadata_task = None
+    state.media_index_task = None
 
 
 async def _cached_playlists(
@@ -911,7 +969,14 @@ async def _api_library(request: web.Request) -> web.Response:
     except Exception:
         logger.exception("Mini App library scan failed")
         return _error(500, "library scan failed")
-    request.app[STATE_KEY].playlists = pls
+    state = request.app[STATE_KEY]
+    state.playlists = pls
+    state.media_index = None
+    state.media_cache.clear()
+    if state.media_index_task is not None and not state.media_index_task.done():
+        state.media_index_task.cancel()
+    state.media_index_task = None
+    _ensure_media_index_task(request.app, pls)
     if settings.tmdb_api_key and missing:
         _ensure_metadata_warm(request.app, settings, missing)
     payload["metadata_warming"] = _metadata_task_running(request.app)
@@ -959,8 +1024,7 @@ async def _api_status(request: web.Request) -> web.Response:
         logger.exception("Mini App status failed")
         return _error(500, "status failed")
     try:
-        pls = await _cached_playlists(request)
-        media = await asyncio.to_thread(_current_media, settings, status, pls)
+        media = await _current_media_cached(request, settings, status)
     except Exception:
         logger.exception("Mini App current media lookup failed")
         media = {"id": "", "title": status.get("title") or "", "category": "", "poster": "/mini/art/placeholder"}
